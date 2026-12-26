@@ -7,29 +7,34 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="brand"><img src="logo.png" alt=""><span>weakia</span></div>
-    <div class="window-buttons">
-      <button id="lang" title="Language">ع</button>
-      <button id="min" title="Minimize">—</button>
-      <button id="close" title="Close">✕</button>
+  <nav id="sidebar">
+    <h1>weakia</h1>
+    <div role="tablist" aria-orientation="vertical">
+      <button role="tab" data-page="device"><span class="icon">▣</span><span>Device</span></button>
+      <button role="tab" data-page="overlay"><span class="icon">◱</span><span>Overlay</span></button>
+      <button role="tab" data-page="items"><span class="icon">≡</span><span>Items</span></button>
+      <button role="tab" data-page="styles"><span class="icon">◈</span><span>Styles</span></button>
+      <button role="tab" data-page="recording"><span class="icon">●</span><span>Recording</span></button>
+      <button role="tab" data-page="screenshots"><span class="icon">⧉</span><span>Screenshots</span></button>
+      <button role="tab" data-page="filters"><span class="icon">◐</span><span>Filters</span></button>
+      <button role="tab" data-page="general"><span class="icon">⚙</span><span>General</span></button>
+      <button role="tab" data-page="about"><span class="icon">ⓘ</span><span>About</span></button>
     </div>
-  </header>
-  <div class="layout">
-    <nav id="nav"><span class="indicator" id="indicator"></span></nav>
-    <main>
-      <section class="page active" id="page-device">
-        <h1 data-i18n="device">Device</h1>
-        <div id="device-root"></div>
-        <p class="error" id="error"></p>
-      </section>
-      <section class="page" id="page-soon">
-        <h1 id="soon-title"></h1>
-        <div class="soon" data-i18n="soon">Coming in the next build</div>
-      </section>
-    </main>
-  </div>
-  <script src="pages/device.js"></script>
+    <button id="lang">العربية / English</button>
+  </nav>
+  <main id="content"></main>
+  <div id="toast" role="status"></div>
+
+  <script src="i18n.js"></script>
+  <script src="pages/common.js"></script>
+  <script src="pages/styles.js"></script>
+  <script src="pages/items.js"></script>
+  <script src="pages/overlay.js"></script>
+  <script src="pages/recording.js"></script>
+  <script src="pages/screenshots.js"></script>
+  <script src="pages/filters.js"></script>
+  <script src="pages/general.js"></script>
+  <script src="pages/about.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

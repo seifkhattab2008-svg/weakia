@@ -1,111 +1,118 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
-const appWindow = window.__TAURI__.window.getCurrentWindow();
-const $ = (id) => document.getElementById(id);
+(() => {
+  const { el, invoke } = wk;
+  const { listen } = window.__TAURI__.event;
+  const main = document.getElementById('content');
+  const toastBox = document.getElementById('toast');
+  const tabs = [...document.querySelectorAll('[role=tab]')];
+  let current = 'device';
+  let live = null;
+  let timer;
 
-const PAGES = {
-  device: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
-  styles: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>',
-  items: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
-  overlay: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M13 7h4v4"/>',
-  recording: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>',
-  screenshots: '<path d="M4 8h4l2-3h4l2 3h4v11H4z"/><circle cx="12" cy="13" r="3"/>',
-  filters: '<path d="M4 5h16l-6 8v6l-4-2v-4z"/>',
-  general: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
-  about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
-};
-
-const TEXT = {
-  en: {
-    device: "Device", styles: "Styles", items: "Items", overlay: "Overlay", recording: "Recording", screenshots: "Screenshots", filters: "Filters", general: "General", about: "About", soon: "Coming in the next build",
-    usage: "Usage", temp: "Temperature", power: "Power", voltage: "Voltage", clock: "Clock", memClock: "Memory clock", vram: "VRAM", fan: "Fan", used: "Used", charge: "Charge",
-    now: "Now", min: "Min", max: "Max", unit: "Unit", cores: "cores", threads: "threads", total: "total", arch: "Architecture", baseClock: "Base clock",
-    vendor: "Vendor", vramTotal: "Total VRAM", shared: "Shared memory", driver: "Driver", available: "Available", cached: "Cached", commit: "Committed", speed: "Speed", type: "Type",
-    storage: "Storage", network: "Network", battery: "Battery", free: "Free", link: "Link", down: "Download", up: "Upload", sessionDown: "Session download", sessionUp: "Session upload",
-    noBattery: "No battery", state: "State", charging: "Charging", plugged: "Plugged in", discharging: "Discharging", timeLeft: "Time left", health: "Health",
-    reset: "Reset min/max", copy: "Copy report", copied: "Copied", copyFailed: "Copy failed",
-  },
-  ar: {
-    device: "الجهاز", styles: "الأنماط", items: "العناصر", overlay: "الطبقة", recording: "التسجيل", screenshots: "لقطات الشاشة", filters: "المرشحات", general: "عام", about: "حول", soon: "قادم في الإصدار التالي",
-    usage: "الاستخدام", temp: "الحرارة", power: "الطاقة", voltage: "الجهد", clock: "التردد", memClock: "تردد الذاكرة", vram: "ذاكرة الرسوميات", fan: "المروحة", used: "المستخدم", charge: "الشحن",
-    now: "الآن", min: "الأدنى", max: "الأعلى", unit: "الوحدة", cores: "أنوية", threads: "خيوط", total: "الإجمالي", arch: "المعمارية", baseClock: "التردد الأساسي",
-    vendor: "الشركة", vramTotal: "إجمالي ذاكرة الرسوميات", shared: "الذاكرة المشتركة", driver: "التعريف", available: "المتاح", cached: "المخزنة مؤقتًا", commit: "المحجوزة", speed: "السرعة", type: "النوع",
-    storage: "التخزين", network: "الشبكة", battery: "البطارية", free: "الفارغ", link: "الاتصال", down: "التنزيل", up: "الرفع", sessionDown: "تنزيل الجلسة", sessionUp: "رفع الجلسة",
-    noBattery: "لا توجد بطارية", state: "الحالة", charging: "قيد الشحن", plugged: "موصول بالكهرباء", discharging: "على البطارية", timeLeft: "الوقت المتبقي", health: "صحة البطارية",
-    reset: "تصفير الأدنى والأعلى", copy: "نسخ التقرير", copied: "تم النسخ", copyFailed: "فشل النسخ",
-  },
-};
-
-let lang = "en";
-let page = "device";
-const t = (key) => TEXT[lang][key] || key;
-
-function buildNav() {
-  for (const [id, icon] of Object.entries(PAGES)) {
-    const button = document.createElement("button");
-    button.dataset.page = id;
-    button.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg><span data-i18n="${id}"></span>`;
-    button.onclick = () => showPage(id);
-    $("nav").appendChild(button);
-  }
-}
-
-function showPage(id) {
-  page = id;
-  document.querySelectorAll("nav button").forEach((b) => {
-    b.classList.toggle("active", b.dataset.page === id);
-    if (b.dataset.page === id) $("indicator").style.transform = `translateY(${b.offsetTop}px)`;
-  });
-  $("page-device").classList.toggle("active", id === "device");
-  $("page-soon").classList.toggle("active", id !== "device");
-  if (id !== "device") $("soon-title").textContent = t(id);
-}
-
-function setLanguage(next) {
-  lang = next === "ar" ? "ar" : "en";
-  document.documentElement.lang = lang;
-  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-  $("lang").textContent = lang === "ar" ? "EN" : "ع";
-  document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
-  showPage(page);
-  DevicePage.relabel();
-}
-
-async function refreshInfo() {
-  if (page !== "device" || document.hidden) return;
-  try {
-    DevicePage.setInfo(await invoke("get_device_info"));
-  } catch (e) {
-    $("error").textContent = String(e);
-  }
-}
-
-async function init() {
-  buildNav();
-  DevicePage.init($("device-root"), t);
-  $("min").onclick = () => appWindow.minimize();
-  $("close").onclick = () => appWindow.close();
-  $("lang").onclick = async () => {
-    setLanguage(lang === "en" ? "ar" : "en");
-    try {
-      const settings = await invoke("get_settings");
-      settings.general.language = lang;
-      await invoke("set_settings", { settings });
-    } catch (e) {
-      $("error").textContent = String(e);
-    }
+  const toast = msg => {
+    toastBox.textContent = String(msg);
+    toastBox.classList.add('show');
+    clearTimeout(timer);
+    timer = setTimeout(() => toastBox.classList.remove('show'), 4000);
   };
-  setLanguage("en");
-  try {
-    setLanguage((await invoke("get_settings")).general.language);
-    await listen("weakia://snapshot", (e) => DevicePage.update(e.payload));
-    await listen("weakia://error", (e) => ($("error").textContent = e.payload));
-    DevicePage.update(await invoke("get_snapshot"));
-    await refreshInfo();
-    setInterval(refreshInfo, 2000);
-  } catch (e) {
-    $("error").textContent = String(e);
-  }
-}
+  wk.error = toast;
 
-init();
+  const fmt = v => v == null ? '—' : Number.isInteger(v) ? String(v) : v.toFixed(1);
+  const reading = (label, r) => [label, fmt(r?.value), fmt(r?.min), fmt(r?.max), r?.unit || ''];
+  const plain = (label, value, unit = '', max = null) =>
+    [label, typeof value === 'string' ? value || '—' : fmt(value), '—', fmt(max), unit];
+
+  const groups = s => [
+    ['CPU', `${s.cpu.name} (${s.cpu.cores}C / ${s.cpu.threads}T)`, [
+      reading('cpu usage', s.cpu.usage), reading('cpu temp', s.cpu.temp), reading('cpu power', s.cpu.power),
+      reading('cpu voltage', s.cpu.voltage), reading('cpu clock', s.cpu.clock_mhz)
+    ]],
+    ...s.gpus.map(g => ['GPU', g.name, [
+      reading('gpu usage', g.usage), reading('gpu temp', g.temp), reading('gpu power', g.power),
+      reading('gpu clock', g.clock_mhz), reading('memory clock', g.mem_clock_mhz),
+      reading('vram', g.vram_used_mb), plain('vram total', g.vram_total_mb, 'MB'),
+      reading('fan', g.fan_pct), plain('driver', g.driver)
+    ]]),
+    ['RAM', '', [reading('ram', s.ram_used_mb), plain('ram total', s.ram_total_mb, 'MB')]],
+    ['Storage', '', s.disks.map(d => plain(`${d.mount} ${d.label} (free)`, d.free_gb, 'GB', d.total_gb))],
+    ['Network', '', s.nets.flatMap(n => [
+      plain(`${n.name} ↓ ${n.ipv4}`, n.down_bps / 1e6, 'Mbps', n.link_mbps),
+      plain(`${n.name} ↑`, n.up_bps / 1e6, 'Mbps', n.link_mbps)
+    ])],
+    ['Battery', '', s.battery.present ? [
+      reading('charge', s.battery.percent), plain('state', s.battery.state),
+      plain('time left', s.battery.minutes_left, 'min'), plain('health', s.battery.health_pct, '%')
+    ] : [plain('Battery', 'None')]]
+  ];
+
+  window.pages.device = async root => {
+    let shape = '';
+    let cells = [];
+    const update = snap => {
+      const data = groups(snap);
+      const next = JSON.stringify(data.map(([t, name, rows]) => [t, name, rows.map(r => r[0])]));
+      if (next === shape) {
+        data.flatMap(g => g[2]).forEach((row, i) => row.forEach((v, j) => {
+          if (j && cells[i][j].textContent !== v) cells[i][j].textContent = v;
+        }));
+        return;
+      }
+      shape = next;
+      cells = [];
+      root.replaceChildren(el('h2', { textContent: 'Device' }), ...data.map(([title, name, rows]) => {
+        const head = el('tr', {}, ...['', 'Now', 'Min', 'Max', 'Unit'].map(h => el('th', { textContent: h })));
+        const body = el('tbody', {}, ...rows.map(row => {
+          const tds = row.map(v => el('td', { textContent: v }));
+          cells.push(tds);
+          return el('tr', {}, ...tds);
+        }));
+        return el('div', { className: 'panel' },
+          el('h3', {}, el('span', { textContent: title }), el('small', { textContent: ' ' + name })),
+          el('table', {}, el('thead', {}, head), body));
+      }));
+    };
+    update(await invoke('get_snapshot'));
+    if (root.isConnected) live = update;
+  };
+
+  const show = async name => {
+    current = name;
+    live = null;
+    tabs.forEach(b => {
+      const on = b.dataset.page === name;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on);
+      b.tabIndex = on ? 0 : -1;
+    });
+    const view = el('section', { className: 'view' });
+    view.setAttribute('role', 'tabpanel');
+    main.replaceChildren(view);
+    try { await window.pages[name](view); }
+    catch (e) { toast(e); }
+  };
+
+  tabs.forEach((b, i) => {
+    b.onclick = () => show(b.dataset.page);
+    b.onkeydown = e => {
+      const n = tabs.length;
+      const next = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      tabs[next].focus();
+      show(tabs[next].dataset.page);
+    };
+  });
+
+  document.getElementById('lang').onclick = async () => {
+    try {
+      const settings = await invoke('get_settings');
+      settings.general.language = settings.general.language === 'ar' ? 'en' : 'ar';
+      await invoke('set_settings', { settings });
+      i18n.setLang(settings.general.language);
+      show(current);
+    } catch (e) { toast(e); }
+  };
+
+  listen('weakia://snapshot', e => live?.(e.payload));
+  listen('weakia://error', e => toast(e.payload));
+  show(current);
+})();
