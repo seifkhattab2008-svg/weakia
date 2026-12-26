@@ -1,0 +1,7 @@
+src-tauri/target/
+src-tauri/gen/
+ui/logo.png
+node_modules/
+smoke/
+*.log
+

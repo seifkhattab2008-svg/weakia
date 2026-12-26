@@ -1,0 +1,55 @@
+
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>weakia</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="brand"><img src="logo.png" alt=""><span>weakia</span></div>
+    <div class="window-buttons">
+      <button id="lang" title="Language">ع</button>
+      <button id="min" title="Minimize">—</button>
+      <button id="close" title="Close">✕</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav id="nav"><span class="indicator" id="indicator"></span></nav>
+    <main>
+      <section class="page active" id="page-device">
+        <h1 data-i18n="device">Device</h1>
+        <div class="cards">
+          <article class="card">
+            <h2>CPU</h2>
+            <p class="name" id="cpu-name">—</p>
+            <p class="big" id="cpu-big">—</p>
+            <table id="cpu-table"></table>
+          </article>
+          <article class="card">
+            <h2>GPU</h2>
+            <p class="name" id="gpu-name">—</p>
+            <p class="big" id="gpu-big">—</p>
+            <table id="gpu-table"></table>
+          </article>
+          <article class="card">
+            <h2>RAM</h2>
+            <p class="name" id="ram-name">—</p>
+            <p class="big" id="ram-big">—</p>
+            <table id="ram-table"></table>
+          </article>
+        </div>
+        <p class="error" id="error"></p>
+      </section>
+      <section class="page" id="page-soon">
+        <h1 id="soon-title"></h1>
+        <div class="soon" data-i18n="soon">Coming in the next build</div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
+
