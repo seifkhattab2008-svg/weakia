@@ -4,6 +4,7 @@ pub mod disk;
 pub mod fps;
 pub mod gpu;
 pub mod memory;
+mod msr;
 pub mod net;
 mod pdh;
 
@@ -33,10 +34,10 @@ pub struct Snapshot {
 pub struct CpuSnapshot { pub name: String, pub cores: u32, pub threads: u32, pub usage: Reading, pub per_core: Vec<f32>, pub temp: Reading, pub power: Reading, pub voltage: Reading, pub clock_mhz: Reading }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct GpuSnapshot { pub index: u32, pub name: String, pub vendor: String, pub usage: Reading, pub temp: Reading, pub power: Reading, pub clock_mhz: Reading, pub mem_clock_mhz: Reading, pub vram_used_mb: Reading, pub vram_total_mb: f64, pub fan_pct: Reading, pub driver: String }
+pub struct GpuSnapshot { pub voltage: Reading, pub index: u32, pub name: String, pub vendor: String, pub usage: Reading, pub temp: Reading, pub power: Reading, pub clock_mhz: Reading, pub mem_clock_mhz: Reading, pub vram_used_mb: Reading, pub vram_total_mb: f64, pub fan_pct: Reading, pub driver: String }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct DiskInfo { pub mount: String, pub label: String, pub fs: String, pub total_gb: f64, pub free_gb: f64, pub model: String, pub kind: String }
+pub struct DiskInfo { pub temp_c: Option<f64>, pub wear_pct: Option<u8>, pub link: String, pub mount: String, pub label: String, pub fs: String, pub total_gb: f64, pub free_gb: f64, pub model: String, pub kind: String }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct NetInfo { pub name: String, pub kind: String, pub link_mbps: Option<f64>, pub ipv4: String, pub down_bps: f64, pub up_bps: f64 }
@@ -128,8 +129,15 @@ impl SensorHub {
                 if s.reset.swap(false, Ordering::SeqCst) {
                     sampler.track = Tracker::default();
                 }
-                let rate = s.fps.lock().foreground_fps();
-                let data = sampler.sample(rate);
+                let (rate, note) = {
+                    let mut fps = s.fps.lock();
+                    (fps.foreground_fps(), fps.status())
+                };
+                let mut data = sampler.sample(rate);
+                if rate.is_none() {
+                    data.0.fps.source = note;
+                    data.0.frametime.source = note;
+                }
                 *s.data.lock() = data;
                 let mut interval = s.interval.lock();
                 let wait = Duration::from_millis(*interval);
@@ -177,7 +185,7 @@ struct Sampler {
     cpu: cpu::CpuSampler,
     gpu: gpu::GpuSampler,
     modules: (Option<u16>, String),
-    disks: HashMap<char, (String, String)>,
+    disks: disk::DiskSampler,
     net: net::NetSampler,
     battery: battery::BatterySampler,
 }
@@ -189,7 +197,7 @@ impl Sampler {
             cpu: cpu::CpuSampler::new(),
             gpu: gpu::GpuSampler::new(),
             modules: memory::modules(),
-            disks: HashMap::new(),
+            disks: Default::default(),
             net: Default::default(),
             battery: Default::default(),
         }
@@ -208,7 +216,7 @@ impl Sampler {
             gpus,
             ram_used_mb: self.track.read("ram", memory.used_mb, "MB", "Windows"),
             ram_total_mb: memory.total_mb,
-            disks: disk::sample(&mut self.disks),
+            disks: self.disks.sample(),
             nets,
             battery: self.battery.sample(&mut self.track),
             ..Default::default()
