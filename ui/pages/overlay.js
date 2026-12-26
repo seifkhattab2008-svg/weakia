@@ -1,0 +1,50 @@
+window.pages.overlay = async root => {
+  const { el, invoke, field } = wk;
+  const { s, save } = await wk.settings();
+  const o = s.overlay;
+  const snap = await invoke('get_snapshot');
+  const gpu = field('GPU', o, 'gpu_index', snap.gpus.map(g => g.index), save);
+  gpu.querySelectorAll('option').forEach((opt, i) => opt.textContent = snap.gpus[i].name);
+
+  const keys = s.general.hotkeys;
+  const warn = el('p', { className: 'warning' });
+  const capture = (label, key) => {
+    const input = el('input', { readOnly: true, value: keys[key] || '', placeholder: 'Press keys' });
+    input.onkeydown = async e => {
+      if (e.key === 'Tab') return;
+      e.preventDefault();
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      const combo = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super', e.code]
+        .filter(Boolean).join('+');
+      if (Object.entries(keys).some(([k, v]) => k !== key && v === combo)) {
+        warn.textContent = `${combo} is already assigned.`;
+        return;
+      }
+      try {
+        await invoke('hotkeys_set', { hotkeys: { ...keys, [key]: combo } });
+        keys[key] = input.value = combo;
+        warn.textContent = '';
+      } catch (err) { warn.textContent = String(err); }
+    };
+    return el('label', { className: 'row' }, el('span', { textContent: label }), input);
+  };
+
+  root.replaceChildren(el('h2', { textContent: 'Overlay' }),
+    field('Position', o, 'position', ['top-left', 'top', 'top-right', 'bottom-left', 'bottom', 'bottom-right', 'custom'], save),
+    field('Monitor', o, 'monitor', 'number', save, { min: 0 }),
+    field('Lock position', o, 'locked', 'bool', save),
+    field('Font', o, 'font_family', ['Segoe UI', 'Consolas', 'Arial', 'Bahnschrift'], save),
+    field('Font size', o, 'font_size', 'number', save, { min: 8, max: 48 }),
+    field('Weight', o, 'font_weight', [400, 700], save),
+    field('Crisp text', o, 'crisp', 'bool', save),
+    field('Scale', o, 'ui_scale', 'range', save, { min: 0.5, max: 2.5, step: 0.1 }),
+    field('Update interval (ms)', o, 'interval_ms', [250, 500, 1000, 2000], save),
+    gpu,
+    field('Show CPU name', o, 'show_cpu_name', 'bool', save),
+    el('h3', { textContent: 'Hotkeys' }),
+    capture('Toggle overlay', 'toggle_overlay'),
+    capture('Open panel', 'open_panel'),
+    capture('Record', 'record'),
+    capture('Screenshot', 'screenshot'),
+    warn);
+};

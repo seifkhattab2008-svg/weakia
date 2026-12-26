@@ -1,189 +1,185 @@
+pub mod commands;
 pub mod render;
 pub mod styles;
 
-use crate::sensors::SensorHub;
-use crate::settings::{OverlaySettings, Settings};
-use parking_lot::Mutex;
-use render::{Canvas, Renderer};
-use std::ffi::c_void;
-use std::sync::{mpsc, Arc};
-use std::thread::JoinHandle;
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use crate::sensors::Snapshot;
+use crate::settings::{OverlaySettings, Settings};
 
-const WM_WAKE: u32 = WM_APP + 1;
+static MOVED: AtomicBool = AtomicBool::new(false);
+type Source = Arc<dyn Fn() -> Snapshot + Send + Sync>;
 
-struct State {
-    cfg: OverlaySettings,
-    dirty: bool,
-    quit: bool,
-}
+enum Msg { Apply(Box<Settings>), Enabled(bool), Style(String), Recording(bool), Quit }
 
-pub struct OverlayHandle {
-    state: Arc<Mutex<State>>,
-    hwnd: isize,
-    thread: Mutex<Option<JoinHandle<()>>>,
-}
+pub struct OverlayHandle { tx: Sender<Msg>, source: Source, thread: Mutex<Option<std::thread::JoinHandle<()>>> }
 
 impl OverlayHandle {
-    pub fn start(hub: SensorHub, cfg: OverlaySettings) -> OverlayHandle {
-        let state = Arc::new(Mutex::new(State { cfg, dirty: true, quit: false }));
+    pub fn start(source: impl Fn() -> Snapshot + Send + Sync + 'static, settings: Settings) -> Self {
+        let source: Source = Arc::new(source);
         let (tx, rx) = mpsc::channel();
-        let shared = state.clone();
-        let thread = std::thread::spawn(move || run(hub, shared, tx));
-        let hwnd = rx.recv().unwrap_or(0);
-        OverlayHandle { state, hwnd, thread: Mutex::new(Some(thread)) }
+        let s = source.clone();
+        let thread = std::thread::spawn(move || run(rx, s, settings));
+        Self { tx, source, thread: Mutex::new(Some(thread)) }
     }
-
-    fn change(&self, f: impl FnOnce(&mut State)) {
-        {
-            let mut s = self.state.lock();
-            f(&mut s);
-            s.dirty = true;
-        }
-        if self.hwnd != 0 {
-            unsafe {
-                let _ = PostMessageW(HWND(self.hwnd as *mut c_void), WM_WAKE, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
-
-    pub fn set_enabled(&self, on: bool) {
-        self.change(|s| s.cfg.enabled = on);
-    }
-    pub fn set_style(&self, style: String) {
-        self.change(|s| s.cfg.style = style);
-    }
-    pub fn apply(&self, settings: &Settings) {
-        self.change(|s| s.cfg = settings.overlay.clone());
-    }
+    pub fn snapshot(&self) -> Snapshot { (self.source)() }
+    pub fn set_enabled(&self, on: bool) { let _ = self.tx.send(Msg::Enabled(on)); }
+    pub fn set_style(&self, id: String) { let _ = self.tx.send(Msg::Style(id)); }
+    pub fn set_recording(&self, on: bool) { let _ = self.tx.send(Msg::Recording(on)); }
+    pub fn apply(&self, s: &Settings) { let _ = self.tx.send(Msg::Apply(Box::new(s.clone()))); }
     pub fn shutdown(&self) {
-        self.change(|s| s.quit = true);
-        if let Some(t) = self.thread.lock().take() {
-            let _ = t.join();
-        }
+        let _ = self.tx.send(Msg::Quit);
+        if let Some(t) = self.thread.lock().unwrap().take() { let _ = t.join(); }
     }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wp, lp)
+    match msg {
+        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        WM_EXITSIZEMOVE => { MOVED.store(true, Ordering::Relaxed); LRESULT(0) }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
 }
 
-unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
-    let list = &mut *(data.0 as *mut Vec<RECT>);
+unsafe extern "system" fn collect(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    (*(data.0 as *mut Vec<HMONITOR>)).push(m);
+    true.into()
+}
+
+/// Bounds and DPI scale of the chosen monitor. Read on every draw, so display changes are picked up.
+unsafe fn monitor(index: usize) -> (RECT, f64) {
+    let mut list: Vec<HMONITOR> = Vec::new();
+    let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect), LPARAM(&mut list as *mut _ as isize));
+    let m = list.get(index).or(list.first()).copied().unwrap_or_default();
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if GetMonitorInfoW(monitor, &mut info).as_bool() {
-        list.push(info.rcMonitor);
-    }
-    BOOL(1)
+    let _ = GetMonitorInfoW(m, &mut info);
+    let (mut x, mut y) = (96, 96);
+    let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    (info.rcMonitor, x as f64 / 96.0)
 }
 
-fn position(cfg: &OverlaySettings, w: i32, h: i32) -> (i32, i32) {
-    if cfg.position == "custom" {
-        return (cfg.custom_x, cfg.custom_y);
+fn place(o: &OverlaySettings, m: RECT, w: i32, h: i32) -> (i32, i32) {
+    let (l, c, r) = (m.left + 12, (m.left + m.right - w) / 2, m.right - w - 12);
+    let (t, b) = (m.top + 12, m.bottom - h - 12);
+    match o.position.as_str() {
+        "top" => (c, t),
+        "top-right" => (r, t),
+        "bottom-left" => (l, b),
+        "bottom" => (c, b),
+        "bottom-right" => (r, b),
+        "custom" => (o.custom_x, o.custom_y),
+        _ => (l, t),
     }
-    let mut monitors: Vec<RECT> = Vec::new();
-    unsafe {
-        let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect), LPARAM(&mut monitors as *mut _ as isize));
-    }
-    let r = monitors.get(cfg.monitor as usize).or_else(|| monitors.first()).copied().unwrap_or_default();
-    const INSET: i32 = 12;
-    let x = if cfg.position.ends_with("left") { r.left + INSET } else { r.right - w - INSET };
-    let y = if cfg.position.starts_with("bottom") { r.bottom - h - INSET } else { r.top + INSET };
-    (x, y)
 }
 
-unsafe fn create_window() -> windows::core::Result<HWND> {
-    let instance = GetModuleHandleW(None)?;
-    let class = WNDCLASSW {
-        lpfnWndProc: Some(wndproc),
-        hInstance: instance.into(),
-        lpszClassName: w!("weakiaOverlay"),
+unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, px: &[u8], alpha: u8) {
+    let screen = GetDC(HWND::default());
+    let mem = CreateCompatibleDC(screen);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    RegisterClassW(&class);
-    CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-        w!("weakiaOverlay"),
-        w!(""),
-        WS_POPUP,
-        0,
-        0,
-        1,
-        1,
-        HWND::default(),
-        HMENU::default(),
-        windows::Win32::Foundation::HINSTANCE::from(instance),
-        None,
-    )
+    let mut bits = std::ptr::null_mut();
+    if let Ok(bmp) = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
+        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
+        let old = SelectObject(mem, bmp);
+        let (pos, size, src) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT::default());
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let _ = UpdateLayeredWindow(hwnd, screen, Some(&pos), Some(&size), mem, Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp);
+    }
+    let _ = DeleteDC(mem);
+    ReleaseDC(HWND::default(), screen);
 }
 
-fn run(hub: SensorHub, state: Arc<Mutex<State>>, ready: mpsc::Sender<isize>) {
+fn run(rx: Receiver<Msg>, source: Source, mut s: Settings) {
     unsafe {
-        let Ok(hwnd) = create_window() else {
-            let _ = ready.send(0);
-            return;
-        };
-        let _ = ready.send(hwnd.0 as isize);
-        let mut renderer = Renderer::new();
-        let mut last: Option<Canvas> = None;
-        let mut alpha = 0i32;
-        let mut shown = false;
-        let mut top = Instant::now();
-        let mut period = 100u32;
-        SetTimer(hwnd, 1, period, None);
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
-            DispatchMessageW(&msg);
-            if msg.message != WM_TIMER && msg.message != WM_WAKE {
-                continue;
-            }
-            let (cfg, dirty, quit) = {
-                let mut s = state.lock();
-                let out = (s.cfg.clone(), s.dirty, s.quit);
-                s.dirty = false;
-                out
-            };
-            if quit {
-                break;
-            }
-            let mut repaint = dirty;
-            if cfg.enabled || alpha > 0 {
-                let mut canvas = Canvas::new();
-                styles::draw(&cfg.style, &hub.snapshot(), &cfg, &mut canvas);
-                if dirty || last.as_ref() != Some(&canvas) {
-                    renderer.paint(&cfg, &canvas);
-                    last = Some(canvas);
-                    repaint = true;
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: module.into(), lpszClassName: w!("weakia_hud"), ..Default::default() };
+        RegisterClassW(&class);
+        let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        let Ok(hwnd) = CreateWindowExW(ex, w!("weakia_hud"), w!("weakia"), WS_POPUP, 0, 0, 1, 1,
+            HWND::default(), HMENU::default(), HINSTANCE::from(module), None) else { return };
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+        let (mut alpha, mut recording, mut dirty) = (0u8, false, true);
+        let mut last = Instant::now();
+        let mut frame: Option<(i32, i32, i32, i32, Vec<u8>)> = None;
+        loop {
+            let visible = s.overlay.enabled && !(recording && s.recording.hide_overlay);
+            let target = if visible { 255 } else { 0 };
+            let wait = if alpha != target || !s.overlay.locked { 16 } else { 50 };
+            match rx.recv_timeout(Duration::from_millis(wait)) {
+                Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(msg) => {
+                    match msg {
+                        Msg::Apply(new) => s = *new,
+                        Msg::Enabled(on) => s.overlay.enabled = on,
+                        Msg::Style(id) => s.overlay.style = id,
+                        Msg::Recording(on) => recording = on,
+                        Msg::Quit => {}
+                    }
+                    dirty = true;
                 }
+                Err(RecvTimeoutError::Timeout) => {}
             }
-            let has_text = last.as_ref().is_some_and(|c| c.lines.iter().any(|l| !l.is_empty()));
-            let target = if cfg.enabled && has_text { 255 } else { 0 };
-            let next = if alpha < target { (alpha + 32).min(target) } else { (alpha - 32).max(target) };
-            if next != alpha {
-                repaint = true;
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
             }
-            alpha = next;
-            if repaint && (alpha > 0 || shown) {
-                let (x, y) = position(&cfg, renderer.width, renderer.height);
-                renderer.present(hwnd, x, y, alpha as u8);
+            if MOVED.swap(false, Ordering::Relaxed) {
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut rc);
+                let mut stored = crate::settings::load();
+                stored.overlay.position = "custom".into();
+                stored.overlay.custom_x = rc.left;
+                stored.overlay.custom_y = rc.top;
+                let _ = crate::settings::save(&stored);
+                s = stored;
+                dirty = true;
             }
-            if (alpha > 0) != shown {
-                shown = alpha > 0;
-                let _ = ShowWindow(hwnd, if shown { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            if dirty {
+                let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                if s.overlay.locked { style |= WS_EX_TRANSPARENT.0 } else { style &= !WS_EX_TRANSPARENT.0 }
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
             }
-            if shown && top.elapsed() >= Duration::from_secs(1) {
-                top = Instant::now();
+
+            let visible = s.overlay.enabled && !(recording && s.recording.hide_overlay);
+            let target: u8 = if visible { 255 } else { 0 };
+            let render_due = dirty || last.elapsed() >= Duration::from_millis((s.overlay.interval_ms as u64).max(100));
+            if render_due && (visible || alpha > 0) {
+                let (bounds, dpi) = monitor(s.overlay.monitor as usize);
+                let mut o = s.overlay.clone();
+                o.ui_scale = (o.ui_scale as f64 * dpi) as _;
+                let mut cv = render::Canvas::new(&o.font_family, o.font_weight >= 600, o.crisp);
+                styles::draw(&o.style, &source(), &o, &mut cv);
+                let (w, h, px) = cv.rasterize();
+                let (x, y) = place(&o, bounds, w, h);
+                frame = Some((x, y, w, h, px));
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                last = Instant::now();
+                dirty = false;
             }
-            let wanted = if alpha != target { 16 } else if shown { 100 } else { 500 };
-            if wanted != period {
-                period = wanted;
-                SetTimer(hwnd, 1, period, None);
+            let fading = alpha != target;
+            if fading {
+                alpha = if target > alpha { alpha.saturating_add(32) } else { alpha.saturating_sub(32) };
+            }
+            if fading || last.elapsed() < Duration::from_millis(1) {
+                if let Some((x, y, w, h, px)) = &frame {
+                    present(hwnd, *x, *y, *w, *h, px, alpha);
+                }
             }
         }
         let _ = DestroyWindow(hwnd);

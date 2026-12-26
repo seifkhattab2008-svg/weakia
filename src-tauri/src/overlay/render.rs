@@ -1,196 +1,144 @@
-use crate::settings::OverlaySettings;
-use std::ffi::c_void;
+use std::{ptr::null_mut, sync::Once};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, POINT, SIZE};
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::GdiPlus::*;
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Span {
-    pub text: String,
-    pub color: u32,
+const PARGB: i32 = 0x000E_200B;
+
+fn startup() {
+    static S: Once = Once::new();
+    S.call_once(|| unsafe {
+        let mut token = 0usize;
+        let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+        GdiplusStartup(&mut token, &input, null_mut());
+    });
 }
 
-/// Styles describe text here; the renderer repaints only when the content changes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Canvas {
-    pub lines: Vec<Vec<Span>>,
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
+
+enum Op {
+    Rect { x: f32, y: f32, w: f32, h: f32, r: f32, color: u32 },
+    Text { x: f32, y: f32, s: Vec<u16>, size: f32, color: u32 },
 }
+
+pub struct Canvas { ops: Vec<Op>, pub w: f32, pub h: f32, family: Vec<u16>, bold: bool, crisp: bool }
 
 impl Canvas {
-    pub fn new() -> Self {
-        Canvas { lines: vec![Vec::new()] }
+    pub fn new(family: &str, bold: bool, crisp: bool) -> Self {
+        startup();
+        let mut family = wide(family);
+        family.push(0);
+        Self { ops: Vec::new(), w: 0.0, h: 0.0, family, bold, crisp }
     }
-    pub fn text(&mut self, text: &str, color: u32) {
-        if let Some(line) = self.lines.last_mut() {
-            line.push(Span { text: text.to_string(), color });
-        }
+
+    unsafe fn font(&self, size: f32) -> (*mut GpFontFamily, *mut GpFont) {
+        let mut fam = null_mut();
+        GdipCreateFontFamilyFromName(PCWSTR(self.family.as_ptr()), null_mut(), &mut fam);
+        if fam.is_null() { GdipGetGenericFontFamilySansSerif(&mut fam); }
+        let mut font = null_mut();
+        GdipCreateFont(fam, size.max(6.0), self.bold as i32, Unit(2), &mut font);
+        (fam, font)
     }
-    pub fn new_line(&mut self) {
-        self.lines.push(Vec::new());
-    }
-}
 
-const PARGB32: i32 = 0x000E_200B;
-const PAD: f32 = 8.0;
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-pub struct Renderer {
-    token: usize,
-    dc: HDC,
-    bitmap: Option<(HBITMAP, HGDIOBJ)>,
-    bits: *mut c_void,
-    pub width: i32,
-    pub height: i32,
-}
-
-impl Renderer {
-    pub fn new() -> Self {
+    pub fn text_width(&self, s: &str, size: f32) -> f32 {
+        let s = wide(s);
+        if s.is_empty() { return 0.0; }
+        let mut px = [0u8; 4];
         unsafe {
-            let mut input: GdiplusStartupInput = std::mem::zeroed();
-            input.GdiplusVersion = 1;
-            let mut token = 0usize;
-            let _ = GdiplusStartup(&mut token, &input, std::ptr::null_mut());
-            Renderer { token, dc: CreateCompatibleDC(HDC::default()), bitmap: None, bits: std::ptr::null_mut(), width: 0, height: 0 }
+            let (mut bmp, mut g, mut fmt) = (null_mut(), null_mut(), null_mut());
+            GdipCreateBitmapFromScan0(1, 1, 4, PARGB, Some(px.as_mut_ptr() as *const u8), &mut bmp);
+            GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut g);
+            GdipStringFormatGetGenericTypographic(&mut fmt);
+            let (fam, font) = self.font(size);
+            let layout = RectF::default();
+            let mut out = RectF::default();
+            GdipMeasureString(g, PCWSTR(s.as_ptr()), s.len() as i32, font, &layout, fmt, &mut out, null_mut(), null_mut());
+            GdipDeleteFont(font);
+            GdipDeleteFontFamily(fam);
+            GdipDeleteGraphics(g);
+            GdipDisposeImage(bmp as *mut GpImage);
+            out.Width.ceil()
         }
     }
 
-    unsafe fn release_bitmap(&mut self) {
-        if let Some((bmp, old)) = self.bitmap.take() {
-            SelectObject(self.dc, old);
-            let _ = DeleteObject(bmp);
-        }
-        self.bits = std::ptr::null_mut();
-        self.width = 0;
-        self.height = 0;
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+        self.w = self.w.max(x + w);
+        self.h = self.h.max(y + h);
+        self.ops.push(Op::Rect { x, y, w, h, r, color });
     }
 
-    unsafe fn resize(&mut self, w: i32, h: i32) -> bool {
-        if w == self.width && h == self.height && !self.bits.is_null() {
-            return true;
-        }
-        self.release_bitmap();
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        };
-        let mut bits = std::ptr::null_mut();
-        // The GdiPlus glob exports a constant named `Ok`, so the full path is needed.
-        let std::result::Result::Ok(bmp) = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) else {
-            return false;
-        };
-        let old = SelectObject(self.dc, bmp);
-        self.bitmap = Some((bmp, old));
-        self.bits = bits;
-        self.width = w;
-        self.height = h;
-        true
+    pub fn text(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32) {
+        self.w = self.w.max(x + self.text_width(s, size));
+        self.h = self.h.max(y + size * 1.3);
+        self.ops.push(Op::Text { x, y, s: wide(s), size, color });
     }
 
-    pub fn paint(&mut self, cfg: &OverlaySettings, canvas: &Canvas) -> bool {
+    pub fn glow(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32) {
+        let soft = (color & 0x00FF_FFFF) | 0x3000_0000;
+        for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.0, -1.0), (1.0, 1.0)] {
+            self.text(x + dx, y + dy, s, size, soft);
+        }
+        self.text(x, y, s, size, color);
+    }
+
+    pub fn bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, fg: u32) {
+        self.rect(x, y, w, h, h / 2.0, 0x50FF_FFFF);
+        let fill = w * frac.clamp(0.0, 1.0);
+        if fill >= h { self.rect(x, y, fill, h, h / 2.0, fg); }
+    }
+
+    /// Adds a background behind everything drawn so far.
+    pub fn plate(&mut self, pad: f32, r: f32, color: u32) {
+        self.w += pad;
+        self.h += pad;
+        self.ops.insert(0, Op::Rect { x: 0.0, y: 0.0, w: self.w, h: self.h, r, color });
+    }
+
+    /// Returns (width, height, premultiplied BGRA), ready for a top-down DIB.
+    pub fn rasterize(&self) -> (i32, i32, Vec<u8>) {
+        let (w, h) = (self.w.ceil().max(1.0) as i32, self.h.ceil().max(1.0) as i32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
         unsafe {
-            let size = (cfg.font_size * cfg.ui_scale).clamp(8.0, 96.0);
-            let name = wide(&cfg.font_family);
-            let mut family: *mut GpFontFamily = std::ptr::null_mut();
-            let _ = GdipCreateFontFamilyFromName(PCWSTR(name.as_ptr()), std::ptr::null_mut(), &mut family);
-            if family.is_null() {
-                let fallback = wide("Segoe UI");
-                let _ = GdipCreateFontFamilyFromName(PCWSTR(fallback.as_ptr()), std::ptr::null_mut(), &mut family);
-            }
-            let mut font: *mut GpFont = std::ptr::null_mut();
-            let _ = GdipCreateFont(family, size, i32::from(cfg.font_weight >= 600), UnitPixel, &mut font);
-            let mut format: *mut GpStringFormat = std::ptr::null_mut();
-            let _ = GdipStringFormatGetGenericTypographic(&mut format);
-            // No wrapping, no clipping, and trailing spaces count towards the width.
-            let _ = GdipSetStringFormatFlags(format, 0x1000 | 0x4000 | 0x0800);
-
-            let mut measure: *mut GpGraphics = std::ptr::null_mut();
-            let _ = GdipCreateFromHDC(self.dc, &mut measure);
-            let zero = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
-            let widths: Vec<Vec<f32>> = canvas
-                .lines
-                .iter()
-                .map(|line| {
-                    line.iter()
-                        .map(|span| {
-                            let text = wide(&span.text);
-                            let mut bounds = zero;
-                            let (mut chars, mut lines) = (0, 0);
-                            let _ = GdipMeasureString(measure, PCWSTR(text.as_ptr()), -1, font, &zero, format, &mut bounds, &mut chars, &mut lines);
-                            bounds.Width
-                        })
-                        .collect()
-                })
-                .collect();
-            let _ = GdipDeleteGraphics(measure);
-
-            let longest = widths.iter().map(|l| l.iter().sum::<f32>()).fold(0.0, f32::max);
-            let line_height = size * 1.4;
-            let w = (longest + PAD * 2.0).ceil() as i32;
-            let h = (line_height * canvas.lines.len() as f32 + PAD * 2.0).ceil() as i32;
-            let ok = longest > 0.0 && self.resize(w, h);
-            if ok {
-                let mut image: *mut GpBitmap = std::ptr::null_mut();
-                let _ = GdipCreateBitmapFromScan0(w, h, w * 4, PARGB32, Some(self.bits as *const u8), &mut image);
-                let mut g: *mut GpGraphics = std::ptr::null_mut();
-                let _ = GdipGetImageGraphicsContext(image as *mut GpImage, &mut g);
-                let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-                let _ = GdipSetTextRenderingHint(g, if cfg.crisp { TextRenderingHintSingleBitPerPixelGridFit } else { TextRenderingHintAntiAliasGridFit });
-                let plate = (cfg.plate_opacity.clamp(0.0, 1.0) * 255.0) as u32;
-                let _ = GdipGraphicsClear(g, (plate << 24) | 0x0014_0F1F);
-                for (row, (line, sizes)) in canvas.lines.iter().zip(&widths).enumerate() {
-                    let mut x = w as f32 - PAD - sizes.iter().sum::<f32>();
-                    let y = PAD + row as f32 * line_height;
-                    for (span, width) in line.iter().zip(sizes) {
-                        let mut brush: *mut GpSolidFill = std::ptr::null_mut();
-                        let _ = GdipCreateSolidFill(span.color, &mut brush);
-                        let text = wide(&span.text);
-                        let rect = RectF { X: x, Y: y, Width: 0.0, Height: 0.0 };
-                        let _ = GdipDrawString(g, PCWSTR(text.as_ptr()), -1, font, &rect, format, brush as *mut GpBrush);
-                        let _ = GdipDeleteBrush(brush as *mut GpBrush);
-                        x += width;
+            let (mut bmp, mut g, mut fmt) = (null_mut(), null_mut(), null_mut());
+            GdipCreateBitmapFromScan0(w, h, w * 4, PARGB, Some(px.as_mut_ptr() as *const u8), &mut bmp);
+            GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut g);
+            GdipSetSmoothingMode(g, SmoothingMode(4));
+            GdipSetTextRenderingHint(g, TextRenderingHint(if self.crisp { 3 } else { 4 }));
+            GdipStringFormatGetGenericTypographic(&mut fmt);
+            for op in &self.ops {
+                let mut brush = null_mut();
+                match op {
+                    Op::Rect { x, y, w, h, r, color } => {
+                        GdipCreateSolidFill(*color, &mut brush);
+                        let d = (r * 2.0).min(*w).min(*h);
+                        if d < 1.0 {
+                            GdipFillRectangle(g, brush as *mut GpBrush, *x, *y, *w, *h);
+                        } else {
+                            let mut p = null_mut();
+                            GdipCreatePath(FillMode(0), &mut p);
+                            GdipAddPathArc(p, *x, *y, d, d, 180.0, 90.0);
+                            GdipAddPathArc(p, x + w - d, *y, d, d, 270.0, 90.0);
+                            GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0.0, 90.0);
+                            GdipAddPathArc(p, *x, y + h - d, d, d, 90.0, 90.0);
+                            GdipClosePathFigure(p);
+                            GdipFillPath(g, brush as *mut GpBrush, p);
+                            GdipDeletePath(p);
+                        }
+                    }
+                    Op::Text { x, y, s, size, color } => {
+                        if s.is_empty() { continue; }
+                        GdipCreateSolidFill(*color, &mut brush);
+                        let (fam, font) = self.font(*size);
+                        let rc = RectF { X: *x, Y: *y, Width: 0.0, Height: 0.0 };
+                        GdipDrawString(g, PCWSTR(s.as_ptr()), s.len() as i32, font, &rc, fmt, brush as *mut GpBrush);
+                        GdipDeleteFont(font);
+                        GdipDeleteFontFamily(fam);
                     }
                 }
-                let _ = GdipDeleteGraphics(g);
-                let _ = GdipDisposeImage(image as *mut GpImage);
-                let _ = GdiFlush();
+                GdipDeleteBrush(brush as *mut GpBrush);
             }
-            let _ = GdipDeleteFont(font);
-            let _ = GdipDeleteFontFamily(family);
-            ok
+            GdipDeleteGraphics(g);
+            GdipDisposeImage(bmp as *mut GpImage);
         }
-    }
-
-    pub fn present(&self, hwnd: HWND, x: i32, y: i32, alpha: u8) {
-        if self.bits.is_null() {
-            return;
-        }
-        let position = POINT { x, y };
-        let size = SIZE { cx: self.width, cy: self.height };
-        let source = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
-        unsafe {
-            let _ = UpdateLayeredWindow(hwnd, HDC::default(), Some(&position), Some(&size), self.dc, Some(&source), COLORREF(0), Some(&blend), ULW_ALPHA);
-        }
-    }
-}
-
-impl Drop for Renderer {
-    fn drop(&mut self) {
-        unsafe {
-            self.release_bitmap();
-            let _ = DeleteDC(self.dc);
-            GdiplusShutdown(self.token);
-        }
+        (w, h, px)
     }
 }

@@ -1,222 +1,142 @@
-use crate::overlay::{styles, OverlayHandle};
-use crate::sensors::{SensorHub, Snapshot};
-use crate::settings::{self, Hotkeys, OverlaySettings, Settings};
-use crate::{admin, hotkeys};
-use parking_lot::Mutex;
-use serde_json::{json, Value};
-use tauri::{AppHandle, State};
+use std::{io::Write, sync::{Arc, Mutex}};
+use tauri::{AppHandle, Manager, State};
+use crate::{capture, filters, overlay::{self, OverlayHandle}, sensors::{SensorHub, Snapshot}};
+use crate::settings::{self, Hotkeys, Settings};
 
-pub struct AppState {
-    pub hub: SensorHub,
-    pub overlay: OverlayHandle,
-    pub settings: Mutex<Settings>,
-}
+static UNDO: Mutex<Option<Settings>> = Mutex::new(None);
+static LAST_SHOT: Mutex<Option<String>> = Mutex::new(None);
+type R<T = ()> = Result<T, String>;
 
-type Cmd<T> = Result<T, String>;
-const LATER: &str = "not implemented in this phase";
-
-/// Saves and applies a change while the caller holds the settings lock.
-pub fn commit(state: &AppState, current: &mut Settings, next: Settings) -> Cmd<Settings> {
-    if next.general.start_with_windows != current.general.start_with_windows {
-        admin::autostart_set(next.general.start_with_windows)?;
-    }
-    settings::save(&next)?;
-    settings::remember(current, &next);
-    state.overlay.apply(&next);
-    state.hub.set_interval(next.overlay.interval_ms);
-    *current = next.clone();
-    Ok(next)
-}
-
-fn update(state: &AppState, f: impl FnOnce(&mut Settings)) -> Cmd<Settings> {
-    let mut current = state.settings.lock();
-    let mut next = current.clone();
-    f(&mut next);
-    commit(state, &mut current, next)
-}
-
-#[tauri::command]
-pub async fn get_snapshot(state: State<'_, AppState>) -> Cmd<Snapshot> {
-    Ok(state.hub.snapshot())
-}
-
-#[tauri::command]
-pub async fn get_device_info(state: State<'_, AppState>) -> Cmd<Value> {
-    let s = state.hub.snapshot();
-    let extras = state.hub.extras();
-    Ok(json!({
-        "cpu": { "name": s.cpu.name, "cores": s.cpu.cores, "threads": s.cpu.threads, "arch": extras.arch, "base_mhz": extras.base_mhz },
-        "gpus": s.gpus, "ram_total_mb": s.ram_total_mb, "disks": s.disks,
-        "nets": s.nets, "battery": s.battery, "extras": extras, "elevated": admin::is_elevated()
-    }))
-}
-
-#[tauri::command]
-pub async fn reset_extremes(state: State<'_, AppState>) -> Cmd<()> {
-    state.hub.reset_extremes();
+fn commit(s: &Settings, overlay: &OverlayHandle) -> R {
+    settings::save(s)?;
+    overlay.apply(s);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn get_settings(state: State<'_, AppState>) -> Cmd<Settings> {
-    Ok(state.settings.lock().clone())
+pub async fn get_snapshot(hub: State<'_, Arc<SensorHub>>) -> R<Snapshot> { Ok(hub.snapshot()) }
+#[tauri::command]
+pub async fn get_device_info(hub: State<'_, Arc<SensorHub>>) -> R<Snapshot> { Ok(hub.snapshot()) }
+#[tauri::command]
+pub async fn get_settings() -> R<Settings> { Ok(settings::load()) }
+
+#[tauri::command]
+pub async fn set_settings(settings: Settings, hub: State<'_, Arc<SensorHub>>, overlay: State<'_, OverlayHandle>) -> R {
+    hub.set_interval(settings.overlay.interval_ms);
+    commit(&settings, &overlay)
 }
 
 #[tauri::command]
-pub async fn set_settings(state: State<'_, AppState>, settings: Settings) -> Cmd<Settings> {
-    update(&state, |s| *s = settings)
-}
-
-#[tauri::command]
-pub async fn reset_page(state: State<'_, AppState>, page: String) -> Cmd<Settings> {
-    let mut current = state.settings.lock();
-    let next = settings::reset_page(&current, &page)?;
-    commit(&state, &mut current, next)
-}
-
-#[tauri::command]
-pub async fn reset_all(state: State<'_, AppState>) -> Cmd<Settings> {
-    let mut current = state.settings.lock();
-    let next = settings::reset_all(&current);
-    commit(&state, &mut current, next)
-}
-
-#[tauri::command]
-pub async fn undo_page(state: State<'_, AppState>, page: String) -> Cmd<Settings> {
-    let mut current = state.settings.lock();
-    let next = settings::undo_page(&current, &page)?;
-    commit(&state, &mut current, next)
-}
-
-#[tauri::command]
-pub async fn get_styles() -> Cmd<Vec<styles::StyleMeta>> {
-    Ok(styles::all_styles())
-}
-
-#[tauri::command]
-pub async fn preview_style() -> Cmd<()> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn overlay_set_enabled(state: State<'_, AppState>, enabled: bool) -> Cmd<()> {
-    update(&state, |s| s.overlay.enabled = enabled).map(|_| ())
-}
-
-#[tauri::command]
-pub async fn overlay_set_style(state: State<'_, AppState>, style: String) -> Cmd<()> {
-    if !styles::all_styles().iter().any(|s| s.id == style) {
-        return Err(format!("unknown style: {style}"));
+pub async fn reset_page(page: String, overlay: State<'_, OverlayHandle>) -> R<Settings> {
+    let mut s = settings::load();
+    *UNDO.lock().unwrap() = Some(s.clone());
+    let d = Settings::default();
+    match page.as_str() {
+        "overlay" | "items" | "styles" => s.overlay = d.overlay,
+        "recording" => s.recording = d.recording,
+        "screenshots" => s.screenshots = d.screenshots,
+        "filters" => { s.filters = d.filters; filters::reset(); }
+        "general" => s.general = d.general,
+        _ => return Err(format!("Unknown page: {page}")),
     }
-    update(&state, |s| s.overlay.style = style).map(|_| ())
+    commit(&s, &overlay)?;
+    Ok(s)
 }
 
 #[tauri::command]
-pub async fn overlay_set_options(state: State<'_, AppState>, options: OverlaySettings) -> Cmd<()> {
-    update(&state, |s| s.overlay = options).map(|_| ())
+pub async fn reset_all(overlay: State<'_, OverlayHandle>) -> R<Settings> {
+    *UNDO.lock().unwrap() = Some(settings::load());
+    let s = Settings::default();
+    filters::reset();
+    commit(&s, &overlay)?;
+    Ok(s)
 }
 
 #[tauri::command]
-pub async fn overlay_move(state: State<'_, AppState>, x: i32, y: i32) -> Cmd<()> {
-    update(&state, |s| {
-        s.overlay.position = "custom".into();
-        s.overlay.custom_x = x;
-        s.overlay.custom_y = y;
-    })
-    .map(|_| ())
+pub async fn undo_page(overlay: State<'_, OverlayHandle>) -> R<Settings> {
+    let s = UNDO.lock().unwrap().take().ok_or("Nothing to undo.")?;
+    commit(&s, &overlay)?;
+    Ok(s)
 }
 
 #[tauri::command]
-pub async fn overlay_lock(state: State<'_, AppState>, locked: bool) -> Cmd<()> {
-    update(&state, |s| s.overlay.locked = locked).map(|_| ())
+pub async fn screenshot_take() -> R<String> {
+    let path = capture::shot::take(&settings::load().screenshots)?;
+    *LAST_SHOT.lock().unwrap() = Some(path.clone());
+    Ok(path)
+}
+#[tauri::command]
+pub async fn screenshot_last() -> R<Option<String>> { Ok(LAST_SHOT.lock().unwrap().clone()) }
+
+#[tauri::command]
+pub async fn filters_apply() -> R { filters::apply(&settings::load().filters) }
+#[tauri::command]
+pub async fn filters_reset() -> R { filters::reset(); Ok(()) }
+#[tauri::command]
+pub async fn filters_original(original: bool) -> R {
+    if original { filters::reset(); Ok(()) } else { filters::apply(&settings::load().filters) }
+}
+#[tauri::command]
+pub async fn filters_available() -> R<bool> { Ok(filters::available()) }
+
+#[tauri::command]
+pub async fn hotkeys_set(hotkeys: Hotkeys) -> R {
+    crate::hotkeys::register(&hotkeys).map_err(|e| e.join(", "))?;
+    let mut s = settings::load();
+    s.general.hotkeys = hotkeys;
+    settings::save(&s)
 }
 
 #[tauri::command]
-pub async fn recording_start() -> Cmd<()> {
-    Err(LATER.into())
+pub async fn admin_status() -> R<serde_json::Value> {
+    Ok(serde_json::json!({ "elevated": crate::admin::is_elevated(), "autostart": crate::admin::autostart_get() }))
 }
+#[tauri::command]
+pub async fn admin_relaunch() -> R { crate::admin::relaunch_elevated(); Ok(()) }
 
 #[tauri::command]
-pub async fn recording_stop() -> Cmd<()> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn recording_status() -> Cmd<()> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn screenshot_take() -> Cmd<String> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn filters_apply() -> Cmd<()> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn filters_reset() -> Cmd<()> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn filters_original() -> Cmd<()> {
-    Err(LATER.into())
-}
-
-#[tauri::command]
-pub async fn hotkeys_set(state: State<'_, AppState>, hotkeys: Hotkeys) -> Cmd<()> {
-    let previous = state.settings.lock().general.hotkeys.clone();
-    if let Err(failed) = hotkeys::register(&hotkeys) {
-        let _ = hotkeys::register(&previous);
-        return Err(format!("could not register: {}", failed.join(", ")));
-    }
-    update(&state, |s| s.general.hotkeys = hotkeys).map(|_| ())
-}
-
-#[tauri::command]
-pub async fn admin_status() -> Cmd<bool> {
-    Ok(admin::is_elevated())
-}
-
-#[tauri::command]
-pub async fn admin_relaunch(app: AppHandle) -> Cmd<()> {
-    if !admin::relaunch_elevated() {
-        return Err("elevation was cancelled".into());
-    }
+pub async fn app_quit(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R {
+    filters::reset();
+    overlay.shutdown();
     app.exit(0);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn app_quit(app: AppHandle) -> Cmd<()> {
-    app.exit(0);
-    Ok(())
+pub async fn panel_show(app: AppHandle) -> R {
+    let w = app.get_webview_window("main").ok_or("No panel window.")?;
+    w.show().and_then(|_| w.set_focus()).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn panel_hide(app: AppHandle) -> R {
+    app.get_webview_window("main").ok_or("No panel window.")?.hide().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn panel_show(app: AppHandle) -> Cmd<()> {
-    crate::show_panel(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn panel_hide(app: AppHandle) -> Cmd<()> {
-    crate::hide_panel(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn open_folder(path: String) -> Cmd<()> {
-    if !std::path::Path::new(&path).is_dir() {
-        return Err("folder not found".into());
-    }
+pub async fn open_folder(path: String) -> R {
+    if !std::path::Path::new(&path).is_dir() { return Err("Folder not found.".into()); }
     std::process::Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn copy_to_clipboard() -> Cmd<()> {
-    Err(LATER.into())
+pub async fn copy_to_clipboard(text: String) -> R {
+    let mut child = std::process::Command::new("clip")
+        .stdin(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let bytes: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    child.stdin.take().ok_or("No clipboard pipe.")?.write_all(&bytes).map_err(|e| e.to_string())?;
+    child.wait().map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    use capture::commands as rec;
+    use overlay::commands as hud;
+    builder.invoke_handler(tauri::generate_handler![
+        get_snapshot, get_device_info, get_settings, set_settings, reset_page, reset_all, undo_page,
+        screenshot_take, screenshot_last, filters_apply, filters_reset, filters_original, filters_available,
+        hotkeys_set, admin_status, admin_relaunch, app_quit, panel_show, panel_hide, open_folder, copy_to_clipboard,
+        hud::get_styles, hud::preview_style, hud::overlay_set_enabled, hud::overlay_set_style,
+        hud::overlay_set_options, hud::overlay_move, hud::overlay_lock,
+        rec::recording_start, rec::recording_stop, rec::recording_status, rec::recording_recheck,
+        rec::open_recordings_folder
+    ])
 }
