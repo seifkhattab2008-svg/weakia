@@ -9,12 +9,21 @@ window.pages.overlay = async root => {
   const applyOverlay = () => invoke('overlay_set_options', { options: o }).catch(wk.error);
   const keys = s.general.hotkeys;
   const warn = el('p', { className: 'warning' });
+  // Mirrors virtual_key() in hotkeys.rs.
+  const supported = /^(Key[A-Z]|Digit[0-9]|Numpad[0-9]|F([1-9]|1[0-9]|2[0-4])|Space|PageUp|PageDown|End|Home|PrintScreen|Insert|Delete)$/;
   const capture = (label, key) => {
     const input = el('input', { readOnly: true, value: keys[key] || '', placeholder: 'Press keys' });
     input.onkeydown = async e => {
+
       if (e.key === 'Tab') return;
       e.preventDefault();
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      // Escape and unsupported keys cancel; the existing binding stays.
+      if (e.key === 'Escape' || !supported.test(e.code)) {
+        warn.textContent = '';
+        input.blur();
+        return;
+      }
       const combo = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super', e.code]
         .filter(Boolean).join('+');
       if (Object.entries(keys).some(([k, v]) => k !== key && v === combo)) {
@@ -22,6 +31,7 @@ window.pages.overlay = async root => {
         return;
       }
       try {
+
         await invoke('hotkeys_set', { hotkeys: { ...keys, [key]: combo } });
         keys[key] = input.value = combo;
         warn.textContent = '';
@@ -38,6 +48,7 @@ window.pages.overlay = async root => {
     field('Monitor', o, 'monitor', 'number', save, { min: 0 }),
     field('Lock position', o, 'locked', 'bool', save),
     field('Font', o, 'font_family', ['Segoe UI', 'Consolas', 'Arial', 'Bahnschrift'], save),
+
     field('Font size', o, 'font_size', 'number', save, { min: 8, max: 48 }),
     field('Weight', o, 'font_weight', [400, 700], save),
     field('Crisp text', o, 'crisp', 'bool', save),

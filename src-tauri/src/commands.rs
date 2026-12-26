@@ -14,6 +14,7 @@ fn commit(app: &AppHandle, s: &Settings, overlay: &OverlayHandle) -> R {
     Ok(())
 }
 
+
 #[tauri::command]
 pub async fn get_snapshot(hub: State<'_, Arc<SensorHub>>) -> R<Snapshot> { Ok(hub.snapshot()) }
 #[tauri::command]
@@ -30,6 +31,7 @@ pub async fn set_settings(app: AppHandle, settings: Settings, hub: State<'_, Arc
 #[tauri::command]
 pub async fn reset_page(app: AppHandle, page: String, overlay: State<'_, OverlayHandle>) -> R<Settings> {
     if !["overlay", "items", "styles", "recording", "screenshots", "filters", "general"].contains(&page.as_str()) {
+
         return Err(format!("Unknown page: {page}"));
     }
     let s = settings::update(|s| {
@@ -46,6 +48,7 @@ pub async fn reset_page(app: AppHandle, page: String, overlay: State<'_, Overlay
     if page == "filters" { filters::reset(); }
     overlay.apply(&s);
     crate::relabel_tray(&app, &s.general.language);
+
     Ok(s)
 }
 
@@ -62,6 +65,7 @@ pub async fn reset_all(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R<S
 }
 
 #[tauri::command]
+
 pub async fn undo_page(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R<Settings> {
     let s = UNDO.lock().unwrap().take().ok_or("Nothing to undo.")?;
     commit(&app, &s, &overlay)?;
@@ -78,6 +82,7 @@ pub async fn screenshot_take() -> R<String> {
 pub async fn screenshot_last() -> R<Option<String>> { Ok(LAST_SHOT.lock().unwrap().clone()) }
 
 #[tauri::command]
+
 pub async fn filters_apply() -> R { filters::apply(&settings::load().filters) }
 #[tauri::command]
 pub async fn filters_reset() -> R { filters::reset(); Ok(()) }
@@ -90,8 +95,19 @@ pub async fn filters_available() -> R<bool> { Ok(filters::available()) }
 
 #[tauri::command]
 pub async fn hotkeys_set(hotkeys: Hotkeys) -> R {
-    crate::hotkeys::register(&hotkeys).map_err(|e| e.join(", "))?;
-    settings::update(|s| s.general.hotkeys = hotkeys).map(|_| ())
+    // Save first, so a failed write leaves the registrations untouched.
+    let mut before = None;
+    settings::update(|s| before = Some(std::mem::replace(&mut s.general.hotkeys, hotkeys.clone())))?;
+    if let Err((errors, in_force)) = crate::hotkeys::change(&hotkeys) {
+
+        // The settings may already have held the new set (import, reset, undo),
+        // so prefer the set that is actually registered.
+        if let Some(old) = in_force.or(before) {
+            settings::update(|s| s.general.hotkeys = old)?;
+        }
+        return Err(errors.join(", "));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -100,6 +116,7 @@ pub async fn admin_status() -> R<serde_json::Value> {
 }
 #[tauri::command]
 pub async fn admin_relaunch(app: AppHandle) -> R {
+
     if !crate::admin::relaunch_elevated() {
         return Err("Administrator restart was cancelled or failed.".into());
     }
@@ -116,6 +133,7 @@ pub async fn app_quit(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R {
 }
 
 #[tauri::command]
+
 pub async fn panel_show(app: AppHandle) -> R {
     let w = app.get_webview_window("panel").ok_or("No panel window.")?;
     w.show().and_then(|_| w.set_focus()).map_err(|e| e.to_string())
@@ -132,6 +150,7 @@ pub async fn open_folder(path: String) -> R {
 }
 
 #[tauri::command]
+
 pub async fn copy_to_clipboard(text: String) -> R {
     let mut child = std::process::Command::new("clip")
         .stdin(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
@@ -148,6 +167,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         screenshot_take, screenshot_last, filters_apply, filters_reset, filters_original, filters_available,
         hotkeys_set, admin_status, admin_relaunch, app_quit, panel_show, panel_hide, open_folder, copy_to_clipboard,
         hud::get_styles, hud::preview_style, hud::overlay_set_enabled, hud::overlay_set_style,
+
         hud::overlay_set_options, hud::overlay_move, hud::overlay_lock,
         rec::recording_start, rec::recording_stop, rec::recording_status, rec::recording_recheck,
         rec::open_recordings_folder
