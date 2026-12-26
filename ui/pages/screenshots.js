@@ -22,9 +22,20 @@ window.pages.screenshots = async root => {
     const dir = last ? last.replace(/[\\/][^\\/]*$/, '') : c.folder;
     invoke('open_folder', { path: dir }).catch(wk.error);
   };
+  const folder = field('Folder', c, 'folder', 'text', async () => { await save(); show(); });
+  const browse = el('button', { textContent: 'Browse' });
+  browse.onclick = async () => {
+    try {
+      const chosen = await invoke('pick_folder', { start: c.folder });
+      if (!chosen) return;
+      c.folder = folder.querySelector('input').value = chosen;
+      await save();
+      show();
+    } catch (e) { wk.error(e); }
+  };
   root.replaceChildren(el('h2', { textContent: 'Screenshots' }),
     field('Format', c, 'format', ['png'], save),
-    field('Folder', c, 'folder', 'text', async () => { await save(); show(); }),
+    el('div', { className: 'folder-row' }, folder, browse),
     field('Filename', c, 'filename', 'text', save),
     field('Delay (seconds)', c, 'delay_s', 'number', save, { min: 0, max: 30 }),
     take, open, el('p', {}, label, path));

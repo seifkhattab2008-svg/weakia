@@ -8,7 +8,11 @@ static LAST_SHOT: Mutex<Option<String>> = Mutex::new(None);
 type R<T = ()> = Result<T, String>;
 
 fn commit(app: &AppHandle, s: &Settings, overlay: &OverlayHandle) -> R {
+    let autostart_changed = settings::load().general.start_with_windows != s.general.start_with_windows;
     settings::save(s)?;
+    if autostart_changed {
+        crate::admin::autostart_set(s.general.start_with_windows)?;
+    }
     overlay.apply(s);
     crate::relabel_tray(app, &s.general.language);
     Ok(())
@@ -19,6 +23,8 @@ fn commit(app: &AppHandle, s: &Settings, overlay: &OverlayHandle) -> R {
 pub async fn get_snapshot(hub: State<'_, Arc<SensorHub>>) -> R<Snapshot> { Ok(hub.snapshot()) }
 #[tauri::command]
 pub async fn get_device_info(hub: State<'_, Arc<SensorHub>>) -> R<Snapshot> { Ok(hub.snapshot()) }
+#[tauri::command]
+pub async fn reset_extremes(hub: State<'_, Arc<SensorHub>>) -> R { hub.reset_extremes(); Ok(()) }
 #[tauri::command]
 pub async fn get_settings() -> R<Settings> { Ok(settings::load()) }
 
@@ -46,6 +52,7 @@ pub async fn reset_page(app: AppHandle, page: String, overlay: State<'_, Overlay
         }
     })?;
     if page == "filters" { filters::reset(); }
+    if page == "general" { crate::admin::autostart_set(s.general.start_with_windows)?; }
     overlay.apply(&s);
     crate::relabel_tray(&app, &s.general.language);
 
@@ -59,6 +66,7 @@ pub async fn reset_all(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R<S
         *s = Settings::default();
     })?;
     filters::reset();
+    crate::admin::autostart_set(s.general.start_with_windows)?;
     overlay.apply(&s);
     crate::relabel_tray(&app, &s.general.language);
     Ok(s)
@@ -143,6 +151,50 @@ pub async fn panel_hide(app: AppHandle) -> R {
     app.get_webview_window("panel").ok_or("No panel window.")?.hide().map_err(|e| e.to_string())
 }
 
+/// Native folder picker. Returns None if it was cancelled.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, start: String) -> R<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file();
+    if let Some(window) = app.get_webview_window("panel") {
+        dialog = dialog.set_parent(&window);
+    }
+    if !start.is_empty() {
+        dialog = dialog.set_directory(start);
+    }
+    Ok(dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
+}
+
+/// Settings changed in the in-game panel: the main window is told to reload them.
+#[tauri::command]
+pub async fn ingame_save(app: AppHandle, settings: Settings, hub: State<'_, Arc<SensorHub>>, overlay: State<'_, OverlayHandle>) -> R {
+    hub.set_interval(settings.overlay.interval_ms);
+    commit(&app, &settings, &overlay)?;
+    let _ = tauri::Emitter::emit(&app, "weakia://settings", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ingame_close(app: AppHandle) -> R {
+    crate::ingame::close(&app);
+    Ok(())
+}
+
+/// Closes the in-game panel first, so it is not in the picture.
+#[tauri::command]
+pub async fn ingame_screenshot(app: AppHandle) -> R {
+    crate::ingame::close(&app);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    screenshot_take().await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn ingame_open_main(app: AppHandle) -> R {
+    crate::ingame::close(&app);
+    crate::show_panel(&app);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn open_folder(path: String) -> R {
     if !std::path::Path::new(&path).is_dir() { return Err("Folder not found.".into()); }
@@ -170,6 +222,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
 
         hud::overlay_set_options, hud::overlay_move, hud::overlay_lock,
         rec::recording_start, rec::recording_stop, rec::recording_status, rec::recording_recheck,
-        rec::open_recordings_folder
+        rec::open_recordings_folder, pick_folder, ingame_save, ingame_close, ingame_screenshot, ingame_open_main, reset_extremes,
+        crate::pawnio::cpu_temp_status, crate::pawnio::cpu_temp_setup
     ])
 }

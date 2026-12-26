@@ -106,8 +106,51 @@ window.DevicePage = (() => {
     bar(cpu, (x) => x.cpu.usage.value);
     readings(cpu, [
       ["usage", (x) => x.cpu.usage], ["temp", (x) => x.cpu.temp], ["power", (x) => x.cpu.power, 1],
-      ["voltage", (x) => x.cpu.voltage, 2], ["clock", (x) => x.cpu.clock_mhz],
+      // Hidden when the machine cannot report it.
+      ...(s.cpu.voltage.value == null ? [] : [["voltage", (x) => x.cpu.voltage, 2]]),
+      ["clock", (x) => x.cpu.clock_mhz],
     ]);
+    const why = el("p", "warning");
+    const action = el("button", "action");
+    why.hidden = action.hidden = true;
+    cpu.append(why, action);
+    let asked = 0, status = null, failed = "";
+    const say = (key) => window.i18n.t(key);
+    const show = () => {
+      const state = status?.state;
+      const fine = !state || state === "ok" || state === "starting";
+      const message = failed || status?.message;
+      const lines = [];
+      if (!fine) lines.push(`${say("cpu temp")}: ${say(state)}`);
+      if (state === "driver error") {
+        lines.push(say("Memory integrity or a security policy may be blocking the driver. Restarting Windows can help.") +
+          (status.detail ? ` (${status.detail})` : ""));
+      }
+      if (message) lines.push(window.i18n.tError(message));
+      if (!fine && last?.cpu.temp.value != null) lines.push(say("The value shown is a Windows thermal zone, not the CPU sensor."));
+      why.textContent = lines.join(" · ");
+      why.hidden = !lines.length;
+      action.hidden = fine || state === "CPU not supported";
+      action.disabled = state === "installing";
+      action.textContent = say(
+        state === "installing" ? "Installing…"
+          : state === "requires admin" && status.installed ? "Restart as administrator"
+          : state === "needs PawnIO" || state === "requires admin" ? "Set up CPU temperature"
+          : "Try again");
+    };
+    action.onclick = async () => {
+      action.disabled = true;
+      failed = "";
+      try { await window.__TAURI__.core.invoke("cpu_temp_setup"); }
+      catch (e) { failed = String(e); }
+      asked = 0;
+      show();
+    };
+    bindings.push(() => {
+      if (Date.now() - asked < 2000) return;
+      asked = Date.now();
+      window.__TAURI__.core.invoke("cpu_temp_status").then((s) => { status = s; show(); }).catch(() => {});
+    });
     const cores = el("div", "cores");
     s.cpu.per_core.forEach((_, i) => {
       const column = el("span");
@@ -155,6 +198,17 @@ window.DevicePage = (() => {
       storage.append(el("h3", null, `${d.mount} ${d.label}`), el("p", "sub", [d.model, d.kind, d.fs].filter(Boolean).join(" · ")));
       bar(storage, (x) => x.disks[i] && ratio(x.disks[i].total_gb - x.disks[i].free_gb, x.disks[i].total_gb));
       facts(storage, [["free", (x) => (x.disks[i] ? `${x.disks[i].free_gb.toFixed(1)} / ${x.disks[i].total_gb.toFixed(1)} GB` : null)]]);
+      const health = el("p", "sub");
+      storage.append(health);
+      bindings.push((x) => {
+        const disk = x.disks[i];
+        const say = window.i18n.t;
+        health.textContent = [
+          `${say("Temperature")}: ${disk?.temp_c == null ? say("Unavailable") : `${disk.temp_c.toFixed(0)} °C`}`,
+          disk?.wear_pct == null ? null : `${say("Wear")}: ${disk.wear_pct}%`,
+          disk?.link ? `${say("Link speed")}: ${disk.link}` : null,
+        ].filter(Boolean).join(" · ");
+      });
     });
 
     const network = card(t("network"), "");
@@ -190,7 +244,7 @@ window.DevicePage = (() => {
       line("Usage", s.cpu.usage), line("Temperature", s.cpu.temp), line("Power", s.cpu.power), line("Clock", s.cpu.clock_mhz)];
     s.gpus.forEach((g) => out.push("", `GPU: ${g.name} (driver ${g.driver || "N/A"})`, line("Usage", g.usage), line("Temperature", g.temp), line("Power", g.power), line("Clock", g.clock_mhz), line("VRAM", g.vram_used_mb)));
     out.push("", `RAM: ${size(s.ram_total_mb)}`, line("Used", s.ram_used_mb), "");
-    s.disks.forEach((d) => out.push(`Disk ${d.mount} ${d.model} ${d.kind}: ${d.free_gb.toFixed(1)} / ${d.total_gb.toFixed(1)} GB free`));
+    s.disks.forEach((d) => out.push(`Disk ${d.mount} ${d.model} ${d.kind}: ${d.free_gb.toFixed(1)} / ${d.total_gb.toFixed(1)} GB free${d.temp_c == null ? "" : `, ${d.temp_c} °C`}${d.link ? `, ${d.link}` : ""}`));
     s.nets.forEach((n) => out.push(`Network ${n.name}: ${n.kind} ${n.ipv4}`));
     if (s.battery.present) out.push(`Battery: ${s.battery.percent.value ?? "N/A"}% health ${s.battery.health_pct?.toFixed(0) ?? "N/A"}%`);
     return out.join("\n");
@@ -200,7 +254,7 @@ window.DevicePage = (() => {
     last = s;
     // The first snapshot is empty until the sampler has run once.
     if (!s.ts_ms) return;
-    const next = JSON.stringify([s.cpu.per_core.length, s.gpus.map((g) => g.name), s.disks.map((d) => d.mount + d.label), s.nets.map((n) => n.name + n.ipv4), s.battery.present]);
+    const next = JSON.stringify([s.cpu.per_core.length, s.gpus.map((g) => g.name), s.disks.map((d) => d.mount + d.label), s.nets.map((n) => n.name + n.ipv4), s.battery.present, s.cpu.voltage.value != null]);
     if (next !== signature) {
       signature = next;
       build(s);

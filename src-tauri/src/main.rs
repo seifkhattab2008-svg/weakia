@@ -5,7 +5,9 @@ mod capture;
 mod commands;
 mod filters;
 mod hotkeys;
+mod ingame;
 mod overlay;
+mod pawnio;
 mod sensors;
 mod settings;
 
@@ -56,7 +58,7 @@ fn on_hotkey(app: &AppHandle, action: hotkeys::Action) {
     use hotkeys::Action;
     match action {
         Action::Overlay => toggle_overlay(app),
-        Action::Panel => show_panel(app),
+        Action::Panel => ingame::toggle(app),
         Action::Record => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -95,7 +97,8 @@ fn main() {
 
     // Single instance must be the first plugin, so a second copy exits before doing anything else.
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_panel(app)));
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_panel(app)))
+        .plugin(tauri_plugin_dialog::init());
     let app = commands::register(builder)
         .setup(move |app| {
             let (source, fps) = (hub.clone(), hub.clone());
@@ -132,8 +135,10 @@ fn main() {
                 if let Err(errors) = hotkeys::register(&s.general.hotkeys) {
                     let _ = app.emit("weakia://error", errors.join(", "));
                 }
+                filters::recover();
+                pawnio::resume_setup();
                 let f = &s.filters;
-                if f.brightness != 0.0 || f.contrast != 1.0 || f.saturation != 1.0 || f.hue != 0.0 || f.warmth != 0.0 {
+                if f.brightness != 0.0 || f.contrast != 1.0 || f.saturation != 1.0 || f.gamma != 1.0 || f.hue != 0.0 || f.warmth != 0.0 {
                     let _ = filters::apply(f);
                 }
             }
@@ -147,7 +152,12 @@ fn main() {
 
             let (handle, sensors) = (app.handle().clone(), hub.clone());
             std::thread::spawn(move || loop {
-                let _ = handle.emit("weakia://snapshot", sensors.snapshot());
+                // Nothing is serialised while every window is hidden or minimised.
+                let watching = handle.webview_windows().values()
+                    .any(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+                if watching {
+                    let _ = handle.emit("weakia://snapshot", sensors.snapshot());
+                }
                 let ms = settings::load().overlay.interval_ms.clamp(250, 5000);
                 std::thread::sleep(Duration::from_millis(ms));
             });

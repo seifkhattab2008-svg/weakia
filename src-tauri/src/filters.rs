@@ -30,7 +30,17 @@ fn send(m: [f32; 25]) -> Result<(), String> {
     if result.recv().unwrap_or(false) { Ok(()) } else { Err("Windows rejected the colour effect.".into()) }
 }
 
+/// Colour matrix and display gamma are independent: one failing does not block the other.
 pub fn apply(f: &FilterSettings) -> Result<(), String> {
+    let colour = colour_effect(f);
+    let curve = gamma::set(f.gamma);
+    match (colour, curve) {
+        (Ok(()), other) | (other, Ok(())) => other,
+        (Err(a), Err(b)) => Err(format!("{a}, {b}")),
+    }
+}
+
+fn colour_effect(f: &FilterSettings) -> Result<(), String> {
     let (s, c) = (f.saturation.clamp(0.0, 2.0), f.contrast.clamp(0.5, 1.5));
     let (sin, cos) = f.hue.to_radians().sin_cos();
     let lum = [0.213f32, 0.715, 0.072];
@@ -62,6 +72,147 @@ pub fn reset() {
     let mut m = [0.0; 25];
     for i in 0..5 { m[i * 6] = 1.0; }
     let _ = send(m);
+    gamma::restore();
 }
 
+/// Puts back the original gamma if a previous run was killed before it could.
+pub fn recover() { gamma::restore(); }
+
 pub fn available() -> bool { worker().is_some() }
+
+/// Display gamma ramps outlive the process, so the originals are written to disk before any change.
+mod gamma {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// 256 red, 256 green, then 256 blue entries.
+    type Saved = Vec<(String, Vec<u16>)>;
+
+    #[repr(C)]
+    struct DisplayDevice {
+        cb: u32,
+        name: [u16; 32],
+        string: [u16; 128],
+        flags: u32,
+        id: [u16; 128],
+        key: [u16; 128],
+    }
+    const ATTACHED: u32 = 0x1;
+    const MIRRORING: u32 = 0x8;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumDisplayDevicesW(device: *const u16, index: u32, info: *mut DisplayDevice, flags: u32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateDCW(driver: *const u16, device: *const u16, port: *const u16, mode: *const c_void) -> isize;
+        fn DeleteDC(dc: isize) -> i32;
+        fn GetDeviceGammaRamp(dc: isize, ramp: *mut c_void) -> i32;
+        fn SetDeviceGammaRamp(dc: isize, ramp: *const c_void) -> i32;
+    }
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    fn lock() -> MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    fn file() -> PathBuf {
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("weakia").join("gamma-original.json")
+    }
+
+    fn load() -> Saved {
+        std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn store(saved: &Saved) -> std::io::Result<()> {
+        let path = file();
+        if saved.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+        std::fs::write(path, serde_json::to_vec(saved)?)
+    }
+
+    fn displays() -> Vec<String> {
+        let mut found = Vec::new();
+        for index in 0.. {
+            let mut info: DisplayDevice = unsafe { std::mem::zeroed() };
+            info.cb = std::mem::size_of::<DisplayDevice>() as u32;
+            if unsafe { EnumDisplayDevicesW(std::ptr::null(), index, &mut info, 0) } == 0 { break; }
+            if info.flags & ATTACHED != 0 && info.flags & MIRRORING == 0 {
+                let end = info.name.iter().position(|&c| c == 0).unwrap_or(info.name.len());
+                found.push(String::from_utf16_lossy(&info.name[..end]));
+            }
+        }
+        found
+    }
+
+    fn with_dc(display: &str, f: impl FnOnce(isize) -> bool) -> bool {
+        let name: Vec<u16> = display.encode_utf16().chain(Some(0)).collect();
+        let dc = unsafe { CreateDCW(std::ptr::null(), name.as_ptr(), std::ptr::null(), std::ptr::null()) };
+        if dc == 0 { return false; }
+        let ok = f(dc);
+        unsafe { DeleteDC(dc) };
+        ok
+    }
+
+    fn write_ramp(display: &str, ramp: &[u16]) -> bool {
+        ramp.len() == 768 && with_dc(display, |dc| unsafe { SetDeviceGammaRamp(dc, ramp.as_ptr().cast()) } != 0)
+    }
+
+    /// The gamma curve laid over the original one, so monitor calibration is kept.
+    fn curve(original: &[u16], gamma: f32) -> Vec<u16> {
+        (0..768)
+            .map(|n| {
+                let (channel, i) = (n / 256, n % 256);
+                let at = (i as f32 / 255.0).powf(1.0 / gamma) * 255.0;
+                let low = (at.floor() as usize).min(255);
+                let high = (low + 1).min(255);
+                let part = at - low as f32;
+                let base = channel * 256;
+                (original[base + low] as f32 * (1.0 - part) + original[base + high] as f32 * part).round() as u16
+            })
+            .collect()
+    }
+
+    fn restore_locked() {
+        let mut saved = load();
+        // Entries that cannot be restored now (display unplugged) are kept for next time.
+        saved.retain(|(display, ramp)| !write_ramp(display, ramp));
+        let _ = store(&saved);
+    }
+
+    pub fn restore() {
+        let _guard = lock();
+        restore_locked();
+    }
+
+    pub fn set(gamma: f32) -> Result<(), String> {
+        let gamma = gamma.clamp(0.5, 2.0);
+        let _guard = lock();
+        if (gamma - 1.0).abs() < 0.005 {
+            restore_locked();
+            return Ok(());
+        }
+        let refused = || "Windows refused the gamma change. HDR or the graphics driver may be blocking it.".to_string();
+        let displays = displays();
+        let mut saved = load();
+        saved.retain(|(_, ramp)| ramp.len() == 768);
+        for display in &displays {
+            if saved.iter().any(|(name, _)| name == display) { continue; }
+            let mut ramp = vec![0u16; 768];
+            if with_dc(display, |dc| unsafe { GetDeviceGammaRamp(dc, ramp.as_mut_ptr().cast()) } != 0) {
+                saved.push((display.clone(), ramp));
+            }
+        }
+        store(&saved).map_err(|_| "Could not save the original display gamma, so it was not changed.".to_string())?;
+        let mut done = 0;
+        for display in &displays {
+            if let Some((_, original)) = saved.iter().find(|(name, _)| name == display) {
+                if write_ramp(display, &curve(original, gamma)) { done += 1; }
+            }
+        }
+        if done > 0 && done == displays.len() { Ok(()) } else { Err(refused()) }
+    }
+}

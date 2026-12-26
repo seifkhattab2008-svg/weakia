@@ -1,3 +1,4 @@
+use super::msr::Msr;
 use super::pdh::Query;
 use super::{reg_dword, reg_string, CpuSnapshot, Tracker};
 use std::ffi::c_void;
@@ -34,6 +35,8 @@ pub struct CpuSampler {
     performance: Option<isize>,
     thermal: Option<isize>,
     energy: Option<isize>,
+    msr: Result<Msr, &'static str>,
+    msr_generation: u32,
 }
 
 fn filetime(f: FILETIME) -> u64 {
@@ -89,6 +92,8 @@ impl CpuSampler {
             performance,
             thermal,
             energy,
+            msr: Msr::open(),
+            msr_generation: crate::pawnio::generation(),
         }
     }
 
@@ -134,14 +139,28 @@ impl CpuSampler {
             _ => (self.power_mhz(), "Windows"),
         };
 
-        // Thermal zones report Kelvin and are not guaranteed to be the CPU die.
-        let temp = self
-            .query
-            .values(self.thermal)
-            .into_iter()
-            .map(|(_, k)| k - 273.15)
-            .filter(|c| (1.0..150.0).contains(c))
-            .reduce(f64::max);
+        // Open the driver again after a setup, without restarting the app.
+        let generation = crate::pawnio::generation();
+        if generation != self.msr_generation {
+            self.msr_generation = generation;
+            self.msr = Msr::open();
+        }
+        let die = self.msr.as_ref().ok().and_then(Msr::package_temp);
+        crate::pawnio::report(match (&self.msr, die) {
+            (Ok(_), Some(_)) => Ok(()),
+            (Ok(_), None) => Err("no reading"),
+            (Err(why), _) => Err(*why),
+        });
+        let die_source = self.msr.as_ref().map_or("CPU", Msr::source);
+        // Fallback only. Thermal zones report Kelvin and are not guaranteed to be the CPU die.
+        let (temp, temp_source) = match die {
+            Some(t) => (Some(t), die_source),
+            None => (
+                self.query.values(self.thermal).into_iter().map(|(_, k)| k - 273.15).filter(|c| (1.0..150.0).contains(c)).reduce(f64::max),
+                "Thermal zone",
+            ),
+        };
+        let voltage = self.msr.as_ref().ok().and_then(Msr::voltage);
         let power = self
             .query
             .values(self.energy)
@@ -151,15 +170,20 @@ impl CpuSampler {
             .reduce(|a, b| a + b)
             .filter(|&p| p > 0.0);
 
+        let mut temp = track.read("cpu.temp", temp, "°C", temp_source);
+        if temp.value.is_none() {
+            temp.source = self.msr.as_ref().err().copied().unwrap_or("driver error");
+        }
+
         CpuSnapshot {
             name: self.name.clone(),
             cores: self.cores,
             threads: self.threads,
             usage: track.read("cpu.usage", usage, "%", usage_source),
             per_core: cores.into_iter().map(|c| c.1).collect(),
-            temp: track.read("cpu.temp", temp, "°C", "Thermal zone"),
+            temp,
             power: track.read("cpu.power", power, "W", "Energy Meter"),
-            voltage: track.read("cpu.voltage", None, "V", ""),
+            voltage: track.read("cpu.voltage", voltage, "V", "CPU (MSR)"),
             clock_mhz: track.read("cpu.clock", clock, "MHz", clock_source),
         }
     }

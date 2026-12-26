@@ -2,7 +2,7 @@ window.pages.filters = async function render(root) {
   const { el, invoke, field } = wk;
   const { s, save } = await wk.settings();
   const f = s.filters;
-  const base = { brightness: 0, contrast: 1, saturation: 1, hue: 0, warmth: 0 };
+  const base = { brightness: 0, contrast: 1, saturation: 1, gamma: 1, hue: 0, warmth: 0 };
   const presets = {
     None: {},
     Vivid: { contrast: 1.1, saturation: 1.35 },
@@ -27,7 +27,7 @@ window.pages.filters = async function render(root) {
     return d;
   });
   const paint = () => swatches.forEach((d, i) => {
-    const [r, g, b] = colours[i];
+    const [r, g, b] = colours[i].map(v => 255 * (v / 255) ** (1 / f.gamma));
     d.style.background = `rgb(${r * (1 + 0.2 * f.warmth)}, ${g}, ${b * (1 - 0.2 * f.warmth)})`;
     d.style.filter = `brightness(${1 + f.brightness}) contrast(${f.contrast}) saturate(${f.saturation}) hue-rotate(${f.hue}deg)`;
   });
@@ -60,6 +60,7 @@ window.pages.filters = async function render(root) {
     slider('Brightness', 'brightness', -0.5, 0.5, 0.01),
     slider('Contrast', 'contrast', 0.5, 1.5, 0.01),
     slider('Saturation', 'saturation', 0, 2, 0.05),
+    slider('Gamma', 'gamma', 0.5, 2, 0.05),
     slider('Hue', 'hue', -180, 180, 1),
     slider('Warmth', 'warmth', -1, 1, 0.05),
     row,
