@@ -14,6 +14,7 @@ jobs:
       - name: Build installer
         run: cargo tauri build --bundles nsis
 
+
       - name: Upload installer
         if: always()
         uses: actions/upload-artifact@v4
@@ -30,6 +31,7 @@ jobs:
 
       - name: Capture pages
         continue-on-error: true
+
         shell: pwsh
         timeout-minutes: 5
         run: |
@@ -46,12 +48,41 @@ jobs:
             if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Capture timed out' }
             $count = @(Get-ChildItem $dir -Filter *.png).Count
             Write-Host "Exit code $($p.ExitCode), $count of 10 PNGs"
+
             if ($p.ExitCode -ne 0 -or $count -ne 10) { throw "exit $($p.ExitCode), $count of 10 PNGs" }
           } catch {
             Write-Host "::warning::Page capture failed: $_"
             throw
           } finally {
             Get-Content $out, $err -ErrorAction SilentlyContinue
+          }
+
+      - name: Capture overlay
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $smoke = Join-Path $env:GITHUB_WORKSPACE 'smoke'
+          $dir = Join-Path $smoke 'overlay'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+
+          $out = Join-Path $smoke 'overlay-stdout.txt'
+          $err = Join-Path $smoke 'overlay-stderr.txt'
+          try {
+            $exe = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter weakia.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { throw 'weakia.exe not found after install' }
+            $p = Start-Process $exe.FullName -ArgumentList '--capture-overlay', "`"$dir`"" -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Capture timed out' }
+            $count = @(Get-ChildItem $dir -Filter *.png).Count
+            Write-Host "Exit code $($p.ExitCode), $count of 2 PNGs"
+            if ($p.ExitCode -ne 0 -or $count -ne 2) { throw "exit $($p.ExitCode), $count of 2 PNGs" }
+          } catch {
+            Write-Host "::warning::Overlay capture failed: $_"
+            throw
+          } finally {
+            Get-Content $out, $err -ErrorAction SilentlyContinue
+
           }
 
       - name: Upload smoke results
