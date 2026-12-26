@@ -208,17 +208,22 @@ impl Canvas {
         };
         unsafe {
             let mut bits = std::ptr::null_mut();
-            let Ok(bmp) = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) else { return };
+            // Spelled out because the GdiPlus glob import has its own constant named `Ok`.
+            let std::result::Result::Ok(bmp) =
+                CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0)
+            else {
+                return;
+            };
             let old = SelectObject(self.dc, bmp);
             SelectObject(self.dc, self.font(size));
             SetTextColor(self.dc, COLORREF(0x00FF_FFFF));
             SetBkMode(self.dc, TRANSPARENT);
+
             let _ = TextOutW(self.dc, margin, 0, s);
             let _ = GdiFlush();
 
             let mask = std::slice::from_raw_parts(bits as *const u8, (bw * bh * 4) as usize);
             let [b, g, r, alpha] = color.to_le_bytes().map(u32::from);
-
             for my in 0..bh {
                 let py = y + my;
                 if py < 0 || py >= h { continue; }
@@ -230,11 +235,11 @@ impl Canvas {
                     if a == 0 { continue; }
                     let at = ((py * w + pxx) * 4) as usize;
                     for (out, source) in px[at..at + 4].iter_mut().zip([b, g, r, 255]) {
+
                         *out = ((source * a + *out as u32 * (255 - a)) / 255) as u8;
                     }
                 }
             }
-
 
             SelectObject(self.dc, old);
             let _ = DeleteObject(bmp);
@@ -247,6 +252,7 @@ impl Drop for Canvas {
         unsafe {
             let _ = DeleteDC(self.dc);
             for font in self.fonts.get_mut().values() {
+
                 let _ = DeleteObject(*font);
             }
         }
