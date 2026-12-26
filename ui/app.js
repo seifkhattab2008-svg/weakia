@@ -9,7 +9,7 @@
   let timer;
 
   const toast = msg => {
-    toastBox.textContent = String(msg);
+    toastBox.textContent = i18n.tError(msg);
     toastBox.classList.add('show');
     clearTimeout(timer);
     timer = setTimeout(() => toastBox.classList.remove('show'), 4000);
@@ -17,31 +17,31 @@
   wk.error = toast;
 
   const fmt = v => v == null ? '—' : Number.isInteger(v) ? String(v) : v.toFixed(1);
-  const reading = (label, r) => [label, fmt(r?.value), fmt(r?.min), fmt(r?.max), r?.unit || ''];
+  const reading = (label, r) => [t(label), fmt(r?.value), fmt(r?.min), fmt(r?.max), r?.unit || ''];
   const plain = (label, value, unit = '', max = null) =>
-    [label, typeof value === 'string' ? value || '—' : fmt(value), '—', fmt(max), unit];
+    [t(label), typeof value === 'string' ? value || '—' : fmt(value), '—', fmt(max), unit];
 
   const groups = s => [
-    ['CPU', `${s.cpu.name} (${s.cpu.cores}C / ${s.cpu.threads}T)`, [
+    [t('CPU'), `${s.cpu.name} (${s.cpu.cores}C / ${s.cpu.threads}T)`, [
       reading('cpu usage', s.cpu.usage), reading('cpu temp', s.cpu.temp), reading('cpu power', s.cpu.power),
       reading('cpu voltage', s.cpu.voltage), reading('cpu clock', s.cpu.clock_mhz)
     ]],
-    ...s.gpus.map(g => ['GPU', g.name, [
+    ...s.gpus.map(g => [t('GPU'), g.name, [
       reading('gpu usage', g.usage), reading('gpu temp', g.temp), reading('gpu power', g.power),
       reading('gpu clock', g.clock_mhz), reading('memory clock', g.mem_clock_mhz),
       reading('vram', g.vram_used_mb), plain('vram total', g.vram_total_mb, 'MB'),
       reading('fan', g.fan_pct), plain('driver', g.driver)
     ]]),
-    ['RAM', '', [reading('ram', s.ram_used_mb), plain('ram total', s.ram_total_mb, 'MB')]],
-    ['Storage', '', s.disks.map(d => plain(`${d.mount} ${d.label} (free)`, d.free_gb, 'GB', d.total_gb))],
-    ['Network', '', s.nets.flatMap(n => [
+    [t('RAM'), '', [reading('ram', s.ram_used_mb), plain('ram total', s.ram_total_mb, 'MB')]],
+    [t('Storage'), '', s.disks.map(d => plain(`${d.mount} ${d.label} (${t('free')})`, d.free_gb, 'GB', d.total_gb))],
+    [t('Network'), '', s.nets.flatMap(n => [
       plain(`${n.name} ↓ ${n.ipv4}`, n.down_bps / 1e6, 'Mbps', n.link_mbps),
       plain(`${n.name} ↑`, n.up_bps / 1e6, 'Mbps', n.link_mbps)
     ])],
-    ['Battery', '', s.battery.present ? [
-      reading('charge', s.battery.percent), plain('state', s.battery.state),
+    [t('Battery'), '', s.battery.present ? [
+      reading('charge', s.battery.percent), plain('state', t(s.battery.state)),
       plain('time left', s.battery.minutes_left, 'min'), plain('health', s.battery.health_pct, '%')
-    ] : [plain('Battery', 'None')]]
+    ] : [plain('Battery', t('None'))]]
   ];
 
   window.pages.device = async root => {
@@ -119,5 +119,7 @@
 
   listen('weakia://snapshot', e => live?.(e.payload));
   listen('weakia://error', e => toast(e.payload));
-  show(current).then(() => emit('weakia://ready'));
+  // Sent after a hotkey toggle or an overlay drag, so pages never save stale settings.
+  listen('weakia://settings', () => show(current));
+  i18n.ready.then(() => show(current)).then(() => emit('weakia://ready'));
 })();

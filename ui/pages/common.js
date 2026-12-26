@@ -12,7 +12,7 @@
       const s = await W.invoke('get_settings');
       return { s, save: () => W.invoke('set_settings', { settings: s }).catch(W.error) };
     },
-    // type: 'bool' | 'text' | 'number' | 'range' | array of options
+    // type: 'bool' | 'text' | 'number' | 'range' | 'color' | array of options
     field(label, obj, key, type, save, attrs = {}) {
       let input;
       if (Array.isArray(type)) {
@@ -25,13 +25,13 @@
       } else {
         input = W.el('input', { type, ...attrs });
         input.value = obj[key] ?? '';
-        input.onchange = () => { obj[key] = type === 'text' ? input.value : Number(input.value); save(); };
+        input.onchange = () => { obj[key] = type === 'number' || type === 'range' ? Number(input.value) : input.value; save(); };
       }
       return W.el('label', { className: 'row' }, W.el('span', { textContent: label }), input);
     },
     async preview(img, styleId) {
       try { img.src = 'data:image/png;base64,' + await W.invoke('preview_style', { styleId }); }
-      catch (e) { img.alt = String(e); }
+      catch (e) { img.alt = i18n.tError(e); }
     }
   };
 })();

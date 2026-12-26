@@ -45,7 +45,7 @@ fn item(id: &str, s: &Snapshot, c: &OverlaySettings) -> Option<Item> {
         _ => return None,
     };
     let value = match r.value {
-        None => "—".into(),
+        None => if matches!(id, "fps" | "frametime") { "N/A".into() } else { "—".into() },
         Some(v) => {
             let n = if div > 1.0 || id == "frametime" { format!("{:.1}", v / div) } else { format!("{:.0}", v) };
             if c.show_units && !unit.is_empty() { format!("{n} {unit}") } else { n }

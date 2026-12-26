@@ -7,9 +7,10 @@ static UNDO: Mutex<Option<Settings>> = Mutex::new(None);
 static LAST_SHOT: Mutex<Option<String>> = Mutex::new(None);
 type R<T = ()> = Result<T, String>;
 
-fn commit(s: &Settings, overlay: &OverlayHandle) -> R {
+fn commit(app: &AppHandle, s: &Settings, overlay: &OverlayHandle) -> R {
     settings::save(s)?;
     overlay.apply(s);
+    crate::relabel_tray(app, &s.general.language);
     Ok(())
 }
 
@@ -21,41 +22,49 @@ pub async fn get_device_info(hub: State<'_, Arc<SensorHub>>) -> R<Snapshot> { Ok
 pub async fn get_settings() -> R<Settings> { Ok(settings::load()) }
 
 #[tauri::command]
-pub async fn set_settings(settings: Settings, hub: State<'_, Arc<SensorHub>>, overlay: State<'_, OverlayHandle>) -> R {
+pub async fn set_settings(app: AppHandle, settings: Settings, hub: State<'_, Arc<SensorHub>>, overlay: State<'_, OverlayHandle>) -> R {
     hub.set_interval(settings.overlay.interval_ms);
-    commit(&settings, &overlay)
+    commit(&app, &settings, &overlay)
 }
 
 #[tauri::command]
-pub async fn reset_page(page: String, overlay: State<'_, OverlayHandle>) -> R<Settings> {
-    let mut s = settings::load();
-    *UNDO.lock().unwrap() = Some(s.clone());
-    let d = Settings::default();
-    match page.as_str() {
-        "overlay" | "items" | "styles" => s.overlay = d.overlay,
-        "recording" => s.recording = d.recording,
-        "screenshots" => s.screenshots = d.screenshots,
-        "filters" => { s.filters = d.filters; filters::reset(); }
-        "general" => s.general = d.general,
-        _ => return Err(format!("Unknown page: {page}")),
+pub async fn reset_page(app: AppHandle, page: String, overlay: State<'_, OverlayHandle>) -> R<Settings> {
+    if !["overlay", "items", "styles", "recording", "screenshots", "filters", "general"].contains(&page.as_str()) {
+        return Err(format!("Unknown page: {page}"));
     }
-    commit(&s, &overlay)?;
+    let s = settings::update(|s| {
+        *UNDO.lock().unwrap() = Some(s.clone());
+        let d = Settings::default();
+        match page.as_str() {
+            "recording" => s.recording = d.recording,
+            "screenshots" => s.screenshots = d.screenshots,
+            "filters" => s.filters = d.filters,
+            "general" => s.general = d.general,
+            _ => s.overlay = d.overlay,
+        }
+    })?;
+    if page == "filters" { filters::reset(); }
+    overlay.apply(&s);
+    crate::relabel_tray(&app, &s.general.language);
     Ok(s)
 }
 
 #[tauri::command]
-pub async fn reset_all(overlay: State<'_, OverlayHandle>) -> R<Settings> {
-    *UNDO.lock().unwrap() = Some(settings::load());
-    let s = Settings::default();
+pub async fn reset_all(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R<Settings> {
+    let s = settings::update(|s| {
+        *UNDO.lock().unwrap() = Some(s.clone());
+        *s = Settings::default();
+    })?;
     filters::reset();
-    commit(&s, &overlay)?;
+    overlay.apply(&s);
+    crate::relabel_tray(&app, &s.general.language);
     Ok(s)
 }
 
 #[tauri::command]
-pub async fn undo_page(overlay: State<'_, OverlayHandle>) -> R<Settings> {
+pub async fn undo_page(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R<Settings> {
     let s = UNDO.lock().unwrap().take().ok_or("Nothing to undo.")?;
-    commit(&s, &overlay)?;
+    commit(&app, &s, &overlay)?;
     Ok(s)
 }
 
@@ -82,9 +91,7 @@ pub async fn filters_available() -> R<bool> { Ok(filters::available()) }
 #[tauri::command]
 pub async fn hotkeys_set(hotkeys: Hotkeys) -> R {
     crate::hotkeys::register(&hotkeys).map_err(|e| e.join(", "))?;
-    let mut s = settings::load();
-    s.general.hotkeys = hotkeys;
-    settings::save(&s)
+    settings::update(|s| s.general.hotkeys = hotkeys).map(|_| ())
 }
 
 #[tauri::command]
@@ -92,7 +99,13 @@ pub async fn admin_status() -> R<serde_json::Value> {
     Ok(serde_json::json!({ "elevated": crate::admin::is_elevated(), "autostart": crate::admin::autostart_get() }))
 }
 #[tauri::command]
-pub async fn admin_relaunch() -> R { crate::admin::relaunch_elevated(); Ok(()) }
+pub async fn admin_relaunch(app: AppHandle) -> R {
+    if !crate::admin::relaunch_elevated() {
+        return Err("Administrator restart was cancelled or failed.".into());
+    }
+    app.exit(0);
+    Ok(())
+}
 
 #[tauri::command]
 pub async fn app_quit(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R {
@@ -104,12 +117,12 @@ pub async fn app_quit(app: AppHandle, overlay: State<'_, OverlayHandle>) -> R {
 
 #[tauri::command]
 pub async fn panel_show(app: AppHandle) -> R {
-    let w = app.get_webview_window("main").ok_or("No panel window.")?;
+    let w = app.get_webview_window("panel").ok_or("No panel window.")?;
     w.show().and_then(|_| w.set_focus()).map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub async fn panel_hide(app: AppHandle) -> R {
-    app.get_webview_window("main").ok_or("No panel window.")?.hide().map_err(|e| e.to_string())
+    app.get_webview_window("panel").ok_or("No panel window.")?.hide().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

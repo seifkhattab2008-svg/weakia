@@ -37,7 +37,7 @@ fn log(dir: &Path, message: &str) {
 
 fn find_window(app: &AppHandle) -> Option<WebviewWindow> {
     for _ in 0..600 {
-        let window = app.get_webview_window("main")
+        let window = app.get_webview_window("panel")
             .or_else(|| app.webview_windows().into_values().next());
         if window.is_some() { return window; }
         std::thread::sleep(Duration::from_millis(100));

@@ -4,7 +4,7 @@ window.pages.styles = async root => {
   const styles = await invoke('get_styles');
   const grid = el('div', { className: 'gallery' });
   const draw = () => grid.replaceChildren(...styles.map(st => {
-    const img = el('img', { alt: st.name });
+    const img = el('img', { alt: t(st.name) });
     const card = el('div', { className: 'card' + (s.overlay.style === st.id ? ' selected' : '') },
       el('h3', { textContent: st.name }), img);
     card.onclick = async e => {

@@ -12,11 +12,11 @@ mod settings;
 use std::{sync::Arc, time::Duration};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WindowEvent, Wry};
 use overlay::OverlayHandle;
 
 fn show_panel(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_webview_window("panel") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -24,10 +24,32 @@ fn show_panel(app: &AppHandle) {
 }
 
 fn toggle_overlay(app: &AppHandle) {
-    let mut s = settings::load();
-    s.overlay.enabled = !s.overlay.enabled;
-    let _ = settings::save(&s);
-    app.state::<OverlayHandle>().apply(&s);
+    match settings::update(|s| s.overlay.enabled = !s.overlay.enabled) {
+        Ok(s) => {
+            app.state::<OverlayHandle>().apply(&s);
+            let _ = app.emit("weakia://settings", ());
+        }
+        Err(e) => { let _ = app.emit("weakia://error", e); }
+    }
+}
+
+struct TrayItems { open: MenuItem<Wry>, toggle: MenuItem<Wry>, quit: MenuItem<Wry> }
+
+fn tray_labels(language: &str) -> [&'static str; 3] {
+    if language == "ar" {
+        ["فتح weakia", "إظهار أو إخفاء الطبقة", "إنهاء"]
+    } else {
+        ["Open weakia", "Toggle overlay", "Quit"]
+    }
+}
+
+pub fn relabel_tray(app: &AppHandle, language: &str) {
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let [open, toggle, quit] = tray_labels(language);
+        let _ = items.open.set_text(open);
+        let _ = items.toggle.set_text(toggle);
+        let _ = items.quit.set_text(quit);
+    }
 }
 
 fn on_hotkey(app: &AppHandle, action: hotkeys::Action) {
@@ -60,24 +82,36 @@ fn on_hotkey(app: &AppHandle, action: hotkeys::Action) {
 }
 
 fn main() {
+    admin::wait_for_previous();
+    if admin::elevated_instance_running() { return; }
     let pages = capture::pages::arg();
     let mut s = settings::load();
     if pages.is_some() {
         s.overlay.enabled = false;
     } else if s.general.always_admin && !admin::is_elevated() {
-        admin::relaunch_elevated();
+        if admin::relaunch_elevated() { return; }
     }
     let hub = Arc::new(sensors::SensorHub::start(s.overlay.interval_ms));
 
-    let app = commands::register(tauri::Builder::default())
+    // Single instance must be the first plugin, so a second copy exits before doing anything else.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_panel(app)));
+    let app = commands::register(builder)
         .setup(move |app| {
-            let source = hub.clone();
-            app.manage(OverlayHandle::start(move || source.snapshot(), s.clone()));
+            let (source, fps) = (hub.clone(), hub.clone());
+            let handle = app.handle().clone();
+            app.manage(OverlayHandle::start(
+                move || source.snapshot(),
+                s.clone(),
+                move |visible| fps.set_fps_active(visible),
+                move || { let _ = handle.emit("weakia://settings", ()); },
+            ));
             app.manage(hub.clone());
 
-            let open = MenuItem::with_id(app, "open", "Open weakia", true, None::<&str>)?;
-            let toggle = MenuItem::with_id(app, "toggle", "Toggle overlay", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let [open_text, toggle_text, quit_text] = tray_labels(&s.general.language);
+            let open = MenuItem::with_id(app, "open", open_text, true, None::<&str>)?;
+            let toggle = MenuItem::with_id(app, "toggle", toggle_text, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &toggle, &quit])?;
             let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("weakia")
                 .on_menu_event(|app, event| match event.id().as_ref() {
@@ -90,6 +124,7 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            app.manage(TrayItems { open, toggle, quit });
 
             let handle = app.handle().clone();
             hotkeys::init(move |action| on_hotkey(&handle, action));
@@ -117,7 +152,7 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(ms));
             });
 
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_webview_window("panel") {
                 let hide = s.general.start_minimized && pages.is_none();
                 let _ = if hide { w.hide() } else { w.show() };
             }
@@ -128,7 +163,7 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main" { return; }
+                if window.label() != "panel" { return; }
                 if settings::load().general.close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
@@ -142,6 +177,7 @@ fn main() {
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            capture::commands::stop_now();
             filters::reset();
             app.state::<OverlayHandle>().shutdown();
         }

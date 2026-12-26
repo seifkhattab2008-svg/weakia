@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 macro_rules! section {
     ($name:ident { $($(#[$m:meta])* $f:ident : $t:ty = $d:expr),* $(,)? }) => {
@@ -64,15 +66,54 @@ fn path() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("weakia").join("settings.json")
 }
 
-pub fn load() -> Settings {
-    std::fs::read_to_string(path()).ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+/// Held across every read, write and load-modify-save.
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn lock() -> MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// A missing file gives defaults. An unparseable one is moved to settings.json.bak first.
+fn read() -> Result<Settings, String> {
+    let p = path();
+    let bytes = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    match serde_json::from_slice(json) {
+        Ok(s) => Ok(s),
+        Err(_) => {
+            std::fs::rename(&p, p.with_extension("json.bak")).map_err(|e| e.to_string())?;
+            Ok(Settings::default())
+        }
+    }
 }
 
-pub fn save(s: &Settings) -> Result<(), String> {
+fn write(s: &Settings) -> Result<(), String> {
     let p = path();
     if let Some(dir) = p.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(p, text).map_err(|e| e.to_string())
+    let tmp = p.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    file.write_all(text.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
+    drop(file);
+    std::fs::rename(tmp, p).map_err(|e| e.to_string())
+}
+
+pub fn load() -> Settings {
+    let _guard = lock();
+    read().unwrap_or_default()
+}
+
+pub fn save(s: &Settings) -> Result<(), String> {
+    let _guard = lock();
+    write(s)
+}
+
+pub fn update(change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let _guard = lock();
+    let mut s = read()?;
+    change(&mut s);
+    write(&s)?;
+    Ok(s)
 }

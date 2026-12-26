@@ -10,6 +10,11 @@ fn current() -> RecordingStatus {
         .unwrap_or_else(|| RecordingStatus { state: "idle".into(), ..Default::default() })
 }
 
+/// Stops any recording and waits until the file is finalised. Safe to call during exit.
+pub fn stop_now() {
+    if let Some(r) = REC.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { r.stop(); }
+}
+
 #[tauri::command]
 pub async fn recording_start(app: tauri::AppHandle) -> Result<(), String> {
     {
@@ -34,7 +39,7 @@ pub async fn recording_start(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn recording_stop() -> Result<(), String> {
-    if let Some(r) = REC.lock().unwrap().as_mut() { r.stop(); }
+    stop_now();
     Ok(())
 }
 

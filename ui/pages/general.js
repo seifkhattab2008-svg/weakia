@@ -8,6 +8,7 @@ window.pages.general = async function render(root) {
   const language = field('Language', g, 'language', ['en', 'ar'], async () => {
     await save();
     i18n.setLang(g.language);
+    render(root);
   });
   language.querySelector('option[value="en"]').textContent = 'English';
   language.querySelector('option[value="ar"]').textContent = 'العربية';
@@ -20,7 +21,7 @@ window.pages.general = async function render(root) {
       const now = (await invoke('admin_status')).autostart;
       autostart.querySelector('input').checked = g.start_with_windows = now;
       await save();
-      msg.textContent = now === wanted ? '' : 'Could not change autostart.';
+      msg.textContent = now === wanted ? '' : t('Could not change autostart.');
     }, 1500);
   });
 
@@ -55,10 +56,13 @@ window.pages.general = async function render(root) {
     button('Export settings', async () => {
       area.value = JSON.stringify(await invoke('get_settings'), null, 2);
       await invoke('copy_to_clipboard', { text: area.value });
-      msg.textContent = 'Copied';
+      msg.textContent = t('Copied');
     }),
     button('Import settings', async () => {
-      await invoke('set_settings', { settings: JSON.parse(area.value) });
+      let settings;
+      try { settings = JSON.parse(area.value); }
+      catch { throw 'Settings JSON is not valid.'; }
+      await invoke('set_settings', { settings });
       await refresh();
     }),
     msg);

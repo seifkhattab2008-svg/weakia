@@ -6,6 +6,7 @@ window.pages.overlay = async root => {
   const gpu = field('GPU', o, 'gpu_index', snap.gpus.map(g => g.index), save);
   gpu.querySelectorAll('option').forEach((opt, i) => opt.textContent = snap.gpus[i].name);
 
+  const applyOverlay = () => invoke('overlay_set_options', { options: o }).catch(wk.error);
   const keys = s.general.hotkeys;
   const warn = el('p', { className: 'warning' });
   const capture = (label, key) => {
@@ -17,19 +18,22 @@ window.pages.overlay = async root => {
       const combo = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super', e.code]
         .filter(Boolean).join('+');
       if (Object.entries(keys).some(([k, v]) => k !== key && v === combo)) {
-        warn.textContent = `${combo} is already assigned.`;
+        warn.textContent = t('{combo} is already assigned.', { combo });
         return;
       }
       try {
         await invoke('hotkeys_set', { hotkeys: { ...keys, [key]: combo } });
         keys[key] = input.value = combo;
         warn.textContent = '';
-      } catch (err) { warn.textContent = String(err); }
+      } catch (err) { warn.textContent = i18n.tError(err); }
     };
     return el('label', { className: 'row' }, el('span', { textContent: label }), input);
   };
 
   root.replaceChildren(el('h2', { textContent: 'Overlay' }),
+    field('Overlay enabled', o, 'enabled', 'bool', applyOverlay),
+    field('Accent color', o, 'accent', 'color', applyOverlay),
+    field('Plate opacity', o, 'plate_opacity', 'range', applyOverlay, { min: 0, max: 1, step: 0.05 }),
     field('Position', o, 'position', ['top-left', 'top', 'top-right', 'bottom-left', 'bottom', 'bottom-right', 'custom'], save),
     field('Monitor', o, 'monitor', 'number', save, { min: 0 }),
     field('Lock position', o, 'locked', 'bool', save),

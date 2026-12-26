@@ -3,9 +3,15 @@ window.pages.recording = async root => {
   const { s, save } = await wk.settings();
   const r = s.recording;
   const status = el('p', { className: 'status' });
+  const encoder = value => {
+    const found = value.match(/^(\S+) on (.*)$/);
+    return found ? t('{codec} on {gpu}', { codec: found[1], gpu: t(found[2]) }) : value;
+  };
   const show = st => {
-    status.textContent = `${st.state} · ${st.elapsed_s}s · ${(st.bytes / 1048576).toFixed(1)} MB · ` +
-      `dropped ${st.dropped} · ${st.encoder}` + (st.error ? ` · ${st.error}` : '');
+    status.textContent = `${t(st.state)} · ${st.elapsed_s} ${t('s')} · ${(st.bytes / 1048576).toFixed(1)} MB · ` +
+      `${t('dropped')} ${st.dropped}` +
+      (st.encoder ? ` · ${t('encoder')}: ${encoder(st.encoder)}` : '') +
+      (st.error ? ` · ${i18n.tError(st.error)}` : '');
   };
   const box = el('div', { className: 'warning-box', hidden: true });
   const reason = el('p');
@@ -14,7 +20,7 @@ window.pages.recording = async root => {
     box.hidden = true;
     if (!r.use_igpu) return;
     try { await invoke('recording_recheck'); }
-    catch (e) { reason.textContent = String(e); box.hidden = false; }
+    catch (e) { reason.textContent = i18n.tError(e); box.hidden = false; }
   };
   recheck.onclick = check;
   box.append(reason, recheck);
@@ -34,12 +40,7 @@ window.pages.recording = async root => {
     field('Custom height', r, 'custom_height', 'number', save, { min: 240, step: 2 }),
     field('FPS', r, 'fps', [30, 60, 120], save),
     field('Bitrate (Mbps)', r, 'bitrate_mbps', 'number', save, { min: 1, max: 200 }),
-    field('Quality', r, 'quality', ['low', 'medium', 'high', 'custom'], save),
     field('Codec', r, 'codec', ['h264', 'hevc'], save),
-    field('Container', r, 'container', ['mp4', 'mkv'], save),
-    field('System audio', r, 'system_audio', 'bool', save),
-    field('Microphone', r, 'mic', 'bool', save),
-    field('Target', r, 'target', ['monitor', 'window'], save),
     field('Folder', r, 'folder', 'text', save),
     field('Filename', r, 'filename', 'text', save),
     field('Hide overlay', r, 'hide_overlay', 'bool', save),

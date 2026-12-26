@@ -1,7 +1,8 @@
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
-use windows::core::{factory, Error, Interface, Result as WinResult, HSTRING};
+use windows::core::{factory, Error, IInspectable, Interface, Result as WinResult, HSTRING};
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
 use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
 use windows::Win32::Foundation::{BOOL, E_FAIL, POINT};
@@ -21,15 +22,13 @@ pub struct RecordingStatus {
 #[serde(default)]
 struct Config {
     resolution: String, custom_width: u32, custom_height: u32, fps: u32, bitrate_mbps: f64,
-    codec: String, container: String, target: String, folder: String, filename: String,
-    system_audio: bool, mic: bool, use_igpu: bool,
+    codec: String, folder: String, filename: String, use_igpu: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { resolution: "source".into(), custom_width: 1920, custom_height: 1080, fps: 60, bitrate_mbps: 20.0,
-            codec: "h264".into(), container: "mp4".into(), target: "monitor".into(), folder: String::new(),
-            filename: "weakia_{ts}".into(), system_audio: false, mic: false, use_igpu: false }
+            codec: "h264".into(), folder: String::new(), filename: "weakia_{ts}".into(), use_igpu: false }
     }
 }
 
@@ -40,8 +39,6 @@ pub struct Recorder { stop: Arc<AtomicBool>, status: Shared, thread: Option<std:
 impl Recorder {
     pub fn start<T: Serialize>(cfg: &T) -> Result<Recorder, String> {
         let cfg: Config = serde_json::to_value(cfg).and_then(serde_json::from_value).map_err(|e| e.to_string())?;
-        if cfg.container != "mp4" { return Err("Only MP4 is supported so far.".into()); }
-        if cfg.target != "monitor" { return Err("Only monitor capture is supported so far.".into()); }
         let stop = Arc::new(AtomicBool::new(false));
         let status = Shared::default();
         let (tx, rx) = mpsc::channel();
@@ -100,6 +97,12 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = interop.CreateForMonitor(monitor)?;
         let size = item.Size()?;
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = closed.clone();
+        item.Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        }))?;
         let d3d: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
@@ -138,13 +141,12 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
             s.state = "recording".into();
             s.encoder = format!("{} on {gpu}", cfg.codec);
             s.path = path.clone();
-            if cfg.system_audio || cfg.mic { s.error = Some("Audio is not implemented yet: video only.".into()); }
         }
         let _ = ready.send(Ok(()));
 
-        let mut capture = || -> WinResult<()> {
+        let capture = || -> WinResult<()> {
             let period = Duration::from_secs_f64(1.0 / fps as f64);
-            let (started, mut last_new, mut next) = (Instant::now(), Instant::now(), Instant::now());
+            let (started, mut next) = (Instant::now(), Instant::now());
             let mut pixels = vec![0u8; (w * h * 4) as usize];
             let mut staging: Option<(ID3D11Texture2D, u32, u32)> = None;
             while !stop.load(Ordering::Relaxed) {
@@ -175,10 +177,14 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
                     }
                     context.Unmap(st, 0);
                     frame.Close()?;
-                    last_new = Instant::now();
                 }
-                if last_new.elapsed() > Duration::from_secs(3) {
-                    return Err(Error::new(E_FAIL, "No new frames for 3 s; recording stopped."));
+                if closed.load(Ordering::Relaxed) {
+                    return Err(Error::new(E_FAIL, "The captured display was closed; recording stopped."));
+                }
+                // Frames only arrive when the screen changes, so only a missing first frame is fatal.
+                // Later gaps repeat the last frame.
+                if staging.is_none() && started.elapsed() > Duration::from_secs(5) {
+                    return Err(Error::new(E_FAIL, "No frame arrived from the display; recording stopped."));
                 }
                 if staging.is_some() {
                     let buf = MFCreateMemoryBuffer(pixels.len() as u32)?;

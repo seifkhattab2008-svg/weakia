@@ -37,13 +37,69 @@
     'Always run as administrator': 'التشغيل دائمًا كمسؤول', 'Close to tray': 'الإغلاق إلى شريط النظام',
     'Restart as administrator': 'إعادة التشغيل كمسؤول', 'Reset all': 'إعادة ضبط الكل', 'Undo': 'تراجع',
     'Export settings': 'تصدير الإعدادات', 'Import settings': 'استيراد الإعدادات', 'Settings JSON': 'ملف الإعدادات JSON',
-    'Could not change autostart.': 'تعذّر تغيير التشغيل التلقائي.'
+    'Could not change autostart.': 'تعذّر تغيير التشغيل التلقائي.',
+    'cpu voltage': 'جهد المعالج', 'memory clock': 'تردد الذاكرة', 'vram total': 'إجمالي ذاكرة الرسوميات',
+    'fan': 'المروحة', 'driver': 'برنامج التشغيل', 'ram total': 'إجمالي الذاكرة', 'charge': 'الشحن',
+    'state': 'الحالة', 'time left': 'الوقت المتبقي', 'health': 'صحة البطارية', 'free': 'متاح',
+    'charging': 'قيد الشحن', 'plugged': 'موصول بالكهرباء', 'discharging': 'يعمل على البطارية',
+    'idle': 'خامل', 'recording': 'قيد التسجيل', 'dropped': 'إطارات مفقودة', 'encoder': 'المُرمِّز', 's': 'ث',
+    '{codec} on {gpu}': '{codec} على {gpu}', 'default GPU': 'معالج الرسوميات الافتراضي',
+    '{combo} is already assigned.': 'الاختصار {combo} مستخدم بالفعل.',
+    'Designed, specified, assembled and built by Noor (Instinct). All source code written by Claude.':
+      'صمّمه ووضع مواصفاته وجمّعه وبناه Noor (Instinct). كتب Claude الشيفرة المصدرية كلها.',
+    'Preview': 'معاينة', 'Overlay enabled': 'تفعيل الطبقة العلوية', 'Accent color': 'لون التمييز',
+    'Plate opacity': 'عتامة الخلفية', 'Settings JSON is not valid.': 'ملف الإعدادات JSON غير صالح.',
+    'Magnification is unavailable on this system.': 'خدمة التكبير غير متاحة على هذا النظام.',
+    'Windows rejected the colour effect.': 'رفض ويندوز تأثير الألوان.',
+    'Hotkeys are not initialised.': 'لم تتم تهيئة اختصارات لوحة المفاتيح.',
+    '{a} is already in use.': 'الاختصار {a} قيد الاستخدام.',
+    '{a} is not a supported hotkey.': 'الاختصار {a} غير مدعوم.',
+    'Already recording.': 'التسجيل جارٍ بالفعل.',
+    'The captured display was closed; recording stopped.': 'أُغلقت الشاشة الملتقطة، فتوقف التسجيل.',
+    'No frame arrived from the display; recording stopped.': 'لم تصل أي صورة من الشاشة، فتوقف التسجيل.',
+    'Only PNG is supported so far.': 'الصيغة المدعومة حاليًا هي PNG فقط.',
+    'Could not read the screen pixels.': 'تعذّرت قراءة محتوى الشاشة.',
+    'Nothing to undo.': 'لا يوجد ما يمكن التراجع عنه.', 'Unknown page: {a}': 'صفحة غير معروفة: {a}',
+    'No panel window.': 'نافذة اللوحة غير موجودة.', 'Folder not found.': 'المجلد غير موجود.',
+    'No clipboard pipe.': 'تعذّر الوصول إلى الحافظة.', 'registry error {a}': 'خطأ في سجل ويندوز: {a}',
+    'Administrator restart was cancelled or failed.': 'أُلغيت إعادة التشغيل كمسؤول أو تعذّرت.',
+    'Only one hardware GPU is visible.': 'لا يظهر سوى معالج رسوميات واحد.',
+    'No display is attached to {a}.': 'لا توجد شاشة موصولة بـ {a}.',
+    'Desktop duplication failed on {a}: {b}.': 'تعذّر نسخ سطح المكتب على {a}: {b}.',
+    'DXGI error: {a}.': 'خطأ DXGI: {a}.', 'Fix:': 'الحل:',
+    'Enable the integrated GPU (multi-monitor) in BIOS/UEFI': 'فعّل معالج الرسوميات المدمج (تعدد الشاشات) من BIOS/UEFI',
+    'Install its current driver': 'ثبّت أحدث برنامج تشغيل له',
+    'Connect the captured monitor to the motherboard output, or use hybrid mode on a laptop':
+      'صِل الشاشة المراد تسجيلها بمنفذ اللوحة الأم، أو استخدم الوضع الهجين في الحاسوب المحمول',
+    'Press Re-check': 'اضغط «إعادة الفحص»'
   };
 
   let lang = 'en';
   const originals = new WeakMap();
   const has = key => Object.hasOwn(AR, key);
-  const t = key => (lang === 'ar' && has(key) ? AR[key] : key);
+  const t = (key, vars = {}) => (lang === 'ar' && has(key) ? AR[key] : key)
+    .replace(/\{(\w+)\}/g, (all, name) => vars[name] ?? all);
+
+  // Rust errors arrive as English text; match them back to keys.
+  const PATTERNS = [
+    '{a} is already in use.', '{a} is not a supported hotkey.', 'Unknown page: {a}', 'registry error {a}',
+    'No display is attached to {a}.', 'Desktop duplication failed on {a}: {b}.', 'DXGI error: {a}.'
+  ].map(key => [key, new RegExp('^' + key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{(\w)\}/g, '(?<$1>.+?)') + '$')]);
+
+  const tError = message => {
+    const s = String(message);
+    if (lang !== 'ar') return s;
+    if (has(s)) return t(s);
+    const fix = s.match(/^(.*?) Fix: (.*)$/s);
+    if (fix) return `${tError(fix[1])} ${t('Fix:')} ${fix[2].split(' → ').map(step => t(step)).join(' ← ')}`;
+    const parts = s.split(/(?<=\.), /);
+    if (parts.length > 1) return parts.map(tError).join('، ');
+    for (const [key, pattern] of PATTERNS) {
+      const found = s.match(pattern);
+      if (found) return t(key, found.groups);
+    }
+    return s;
+  };
 
   const text = node => {
     const src = originals.get(node) ?? node.nodeValue;
@@ -78,7 +134,9 @@
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     translate(document.body);
   };
-  window.i18n = { t, setLang };
+  let done;
+  const ready = new Promise(resolve => { done = resolve; });
+  window.i18n = { t, tError, setLang, ready };
   Object.assign(window, { t, setLang });
 
   const start = () => {
@@ -87,7 +145,7 @@
     }));
     new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(translate)))
       .observe(document.body, { childList: true, subtree: true });
-    window.__TAURI__.core.invoke('get_settings').then(s => setLang(s.general.language));
+    window.__TAURI__.core.invoke('get_settings').then(s => setLang(s.general.language)).finally(done);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();

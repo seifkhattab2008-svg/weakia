@@ -4,9 +4,7 @@ use super::{render::Canvas, styles::{self, StyleMeta}, OverlayHandle};
 use crate::settings::{self, OverlaySettings, Settings};
 
 fn update(overlay: &OverlayHandle, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
-    let mut s = settings::load();
-    f(&mut s);
-    let _ = settings::save(&s);
+    let s = settings::update(f)?;
     overlay.apply(&s);
     Ok(())
 }

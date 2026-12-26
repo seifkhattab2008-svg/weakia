@@ -8,7 +8,7 @@ window.pages.screenshots = async root => {
   const open = el('button', { textContent: 'Open folder' });
   const take = el('button', { textContent: 'Take screenshot' });
   const show = () => {
-    label.textContent = last ? 'Saved:' : 'No screenshot yet.';
+    label.textContent = t(last ? 'Saved:' : 'No screenshot yet.');
     path.textContent = last ? ' ' + last : '';
     open.disabled = !last && !c.folder;
   };

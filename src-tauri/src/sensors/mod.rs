@@ -104,6 +104,7 @@ struct Shared {
     interval: Mutex<u64>,
     wake: Condvar,
     reset: AtomicBool,
+    fps: Mutex<fps::FpsSampler>,
 }
 
 #[derive(Clone)]
@@ -118,6 +119,7 @@ impl SensorHub {
             interval: Mutex::new(interval_ms.clamp(100, 5000)),
             wake: Condvar::new(),
             reset: AtomicBool::new(false),
+            fps: Default::default(),
         });
         let s = shared.clone();
         std::thread::spawn(move || {
@@ -126,7 +128,8 @@ impl SensorHub {
                 if s.reset.swap(false, Ordering::SeqCst) {
                     sampler.track = Tracker::default();
                 }
-                let data = sampler.sample();
+                let rate = s.fps.lock().foreground_fps();
+                let data = sampler.sample(rate);
                 *s.data.lock() = data;
                 let mut interval = s.interval.lock();
                 let wait = Duration::from_millis(*interval);
@@ -146,6 +149,12 @@ impl SensorHub {
 
     pub fn gpu(&self, index: u32) -> Option<GpuSnapshot> {
         self.shared.data.lock().0.gpu(index).cloned()
+    }
+
+    /// Runs the ETW session only while something shows FPS.
+    pub fn set_fps_active(&self, on: bool) {
+        let mut fps = self.shared.fps.lock();
+        if on { fps.start() } else { fps.stop() }
     }
 
     pub fn set_interval(&self, ms: u64) {
@@ -186,15 +195,15 @@ impl Sampler {
         }
     }
 
-    fn sample(&mut self) -> (Snapshot, Extras) {
+    fn sample(&mut self, rate: Option<f64>) -> (Snapshot, Extras) {
         let cpu = self.cpu.sample(&mut self.track);
         let gpus = self.gpu.sample(&mut self.track);
         let memory = memory::sample(&self.modules);
         let (nets, net_totals) = self.net.sample();
         let mut snap = Snapshot {
             ts_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
-            fps: self.track.read("fps", None, "fps", ""),
-            frametime: self.track.read("frametime", None, "ms", ""),
+            fps: self.track.read("fps", rate, "fps", "ETW DXGI"),
+            frametime: self.track.read("frametime", rate.map(|r| 1000.0 / r), "ms", "ETW DXGI"),
             cpu,
             gpus,
             ram_used_mb: self.track.read("ram", memory.used_mb, "MB", "Windows"),

@@ -21,11 +21,16 @@ enum Msg { Apply(Box<Settings>), Enabled(bool), Style(String), Recording(bool), 
 pub struct OverlayHandle { tx: Sender<Msg>, source: Source, thread: Mutex<Option<std::thread::JoinHandle<()>>> }
 
 impl OverlayHandle {
-    pub fn start(source: impl Fn() -> Snapshot + Send + Sync + 'static, settings: Settings) -> Self {
+    pub fn start(
+        source: impl Fn() -> Snapshot + Send + Sync + 'static,
+        settings: Settings,
+        on_visible: impl Fn(bool) + Send + 'static,
+        on_moved: impl Fn() + Send + 'static,
+    ) -> Self {
         let source: Source = Arc::new(source);
         let (tx, rx) = mpsc::channel();
         let s = source.clone();
-        let thread = std::thread::spawn(move || run(rx, s, settings));
+        let thread = std::thread::spawn(move || run(rx, s, settings, on_visible, on_moved));
         Self { tx, source, thread: Mutex::new(Some(thread)) }
     }
     pub fn snapshot(&self) -> Snapshot { (self.source)() }
@@ -103,7 +108,7 @@ unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, px: &[u8], alpha: 
     ReleaseDC(HWND::default(), screen);
 }
 
-fn run(rx: Receiver<Msg>, source: Source, mut s: Settings) {
+fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(bool), on_moved: impl Fn()) {
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let Ok(module) = GetModuleHandleW(None) else { return };
@@ -116,6 +121,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings) {
 
         let (mut alpha, mut recording, mut dirty) = (0u8, false, true);
         let mut last = Instant::now();
+        let mut shown = None;
         let mut frame: Option<(i32, i32, i32, i32, Vec<u8>)> = None;
         loop {
             let visible = s.overlay.enabled && !(recording && s.recording.hide_overlay);
@@ -142,12 +148,15 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings) {
             if MOVED.swap(false, Ordering::Relaxed) {
                 let mut rc = RECT::default();
                 let _ = GetWindowRect(hwnd, &mut rc);
-                let mut stored = crate::settings::load();
-                stored.overlay.position = "custom".into();
-                stored.overlay.custom_x = rc.left;
-                stored.overlay.custom_y = rc.top;
-                let _ = crate::settings::save(&stored);
-                s = stored;
+                let stored = crate::settings::update(|stored| {
+                    stored.overlay.position = "custom".into();
+                    stored.overlay.custom_x = rc.left;
+                    stored.overlay.custom_y = rc.top;
+                });
+                if let Ok(stored) = stored {
+                    s = stored;
+                    on_moved();
+                }
                 dirty = true;
             }
             if dirty {
@@ -158,6 +167,10 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings) {
 
             let visible = s.overlay.enabled && !(recording && s.recording.hide_overlay);
             let target: u8 = if visible { 255 } else { 0 };
+            if shown != Some(visible) {
+                shown = Some(visible);
+                on_visible(visible);
+            }
             let render_due = dirty || last.elapsed() >= Duration::from_millis((s.overlay.interval_ms as u64).max(100));
             if render_due && (visible || alpha > 0) {
                 let (bounds, dpi) = monitor(s.overlay.monitor as usize);
@@ -182,6 +195,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings) {
                 }
             }
         }
+        on_visible(false);
         let _ = DestroyWindow(hwnd);
     }
 }

@@ -17,7 +17,7 @@ window.pages.filters = async function render(root) {
   const apply = async () => {
     await save();
     try { await invoke('filters_apply'); warn.textContent = ''; }
-    catch (e) { warn.textContent = String(e); }
+    catch (e) { warn.textContent = i18n.tError(e); }
   };
 
   const colours = [[239, 68, 68], [34, 197, 94], [59, 130, 246], [245, 222, 179], [128, 128, 128]];
@@ -64,8 +64,8 @@ window.pages.filters = async function render(root) {
     slider('Warmth', 'warmth', -1, 1, 0.05),
     row,
     field('Show original', original, 'on', 'bool', () =>
-      invoke('filters_original', { original: original.on }).catch(e => { warn.textContent = String(e); })),
+      invoke('filters_original', { original: original.on }).catch(e => { warn.textContent = i18n.tError(e); })),
     reset, warn);
   paint();
-  if (!await invoke('filters_available')) warn.textContent = 'Filters are not available on this system.';
+  if (!await invoke('filters_available')) warn.textContent = t('Filters are not available on this system.');
 };
