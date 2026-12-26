@@ -42,15 +42,15 @@ pub fn init(app: tauri::AppHandle) {
 fn parse(combo: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let mut mods = MOD_NOREPEAT;
     let mut key = None;
-    for part in combo.split(‘+’).map(|p| p.trim().to_ascii_uppercase()) {
+    for part in combo.split('+').map(|p| p.trim().to_ascii_uppercase()) {
         match part.as_str() {
-            “CTRL” => mods |= MOD_CONTROL,
-            “ALT” => mods |= MOD_ALT,
-            “SHIFT” => mods |= MOD_SHIFT,
-            “WIN” => mods |= MOD_WIN,
+            "CTRL" => mods |= MOD_CONTROL,
+            "ALT" => mods |= MOD_ALT,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "WIN" => mods |= MOD_WIN,
             k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => key = Some(k.as_bytes()[0] as u32),
             k => {
-                let n: u32 = k.strip_prefix(‘F’)?.parse().ok()?;
+                let n: u32 = k.strip_prefix('F')?.parse().ok()?;
                 if !(1..=24).contains(&n) {
                     return None;
                 }
@@ -76,11 +76,10 @@ fn bind(keys: &Hotkeys) -> Result<(), Vec<String>> {
 }
 
 pub fn register(keys: &Hotkeys) -> Result<(), Vec<String>> {
-    let unavailable = || vec![“hotkey thread unavailable”.to_string()];
+    let unavailable = || vec!["hotkey thread unavailable".to_string()];
     let worker = WORKER.get().ok_or_else(unavailable)?;
     let (reply, result) = mpsc::channel();
-    worker.queue.lock().send((keys.clone(), reply)).map_err(|| unavailable())?;
-    unsafe { PostThreadMessageW(worker.thread_id, WM_APP, WPARAM(0), LPARAM(0)) }.map_err(|| unavailable())?;
+    worker.queue.lock().send((keys.clone(), reply)).map_err(|_| unavailable())?;
+    unsafe { PostThreadMessageW(worker.thread_id, WM_APP, WPARAM(0), LPARAM(0)) }.map_err(|_| unavailable())?;
     result.recv().map_err(|_| unavailable())?
 }
-

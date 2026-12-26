@@ -39,43 +39,41 @@ impl OverlayHandle {
         OverlayHandle { state, hwnd, thread: Mutex::new(Some(thread)) }
     }
 
-
-fn change(&self, f: impl FnOnce(&mut State)) {
-    {
-        let mut s = self.state.lock();
-        f(&mut s);
-        s.dirty = true;
+    fn change(&self, f: impl FnOnce(&mut State)) {
+        {
+            let mut s = self.state.lock();
+            f(&mut s);
+            s.dirty = true;
+        }
+        if self.hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(HWND(self.hwnd as *mut c_void), WM_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
     }
-    if self.hwnd != 0 {
-        unsafe {
-            let _ = PostMessageW(HWND(self.hwnd as *mut c_void), WM_WAKE, WPARAM(0), LPARAM(0));
+
+    pub fn set_enabled(&self, on: bool) {
+        self.change(|s| s.cfg.enabled = on);
+    }
+    pub fn set_style(&self, style: String) {
+        self.change(|s| s.cfg.style = style);
+    }
+    pub fn apply(&self, settings: &Settings) {
+        self.change(|s| s.cfg = settings.overlay.clone());
+    }
+    pub fn shutdown(&self) {
+        self.change(|s| s.quit = true);
+        if let Some(t) = self.thread.lock().take() {
+            let _ = t.join();
         }
     }
 }
 
-pub fn set_enabled(&self, on: bool) {
-    self.change(|s| s.cfg.enabled = on);
-}
-pub fn set_style(&self, style: String) {
-    self.change(|s| s.cfg.style = style);
-}
-pub fn apply(&self, settings: &Settings) {
-    self.change(|s| s.cfg = settings.overlay.clone());
-}
-pub fn shutdown(&self) {
-    self.change(|s| s.quit = true);
-    if let Some(t) = self.thread.lock().take() {
-        let _ = t.join();
-    }
-}
-
-}
-
-unsafe extern “system” fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-unsafe extern “system” fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
     let list = &mut *(data.0 as *mut Vec<RECT>);
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     if GetMonitorInfoW(monitor, &mut info).as_bool() {
@@ -85,7 +83,7 @@ unsafe extern “system” fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, d
 }
 
 fn position(cfg: &OverlaySettings, w: i32, h: i32) -> (i32, i32) {
-    if cfg.position == “custom” {
+    if cfg.position == "custom" {
         return (cfg.custom_x, cfg.custom_y);
     }
     let mut monitors: Vec<RECT> = Vec::new();
@@ -94,8 +92,8 @@ fn position(cfg: &OverlaySettings, w: i32, h: i32) -> (i32, i32) {
     }
     let r = monitors.get(cfg.monitor as usize).or_else(|| monitors.first()).copied().unwrap_or_default();
     const INSET: i32 = 12;
-    let x = if cfg.position.ends_with(“left”) { r.left + INSET } else { r.right - w - INSET };
-    let y = if cfg.position.starts_with(“bottom”) { r.bottom - h - INSET } else { r.top + INSET };
+    let x = if cfg.position.ends_with("left") { r.left + INSET } else { r.right - w - INSET };
+    let y = if cfg.position.starts_with("bottom") { r.bottom - h - INSET } else { r.top + INSET };
     (x, y)
 }
 
@@ -104,14 +102,14 @@ unsafe fn create_window() -> windows::core::Result<HWND> {
     let class = WNDCLASSW {
         lpfnWndProc: Some(wndproc),
         hInstance: instance.into(),
-        lpszClassName: w!(“weakiaOverlay”),
+        lpszClassName: w!("weakiaOverlay"),
         ..Default::default()
     };
     RegisterClassW(&class);
     CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-        w!(“weakiaOverlay”),
-        w!(“”),
+        w!("weakiaOverlay"),
+        w!(""),
         WS_POPUP,
         0,
         0,
@@ -191,4 +189,3 @@ fn run(hub: SensorHub, state: Arc<Mutex<State>>, ready: mpsc::Sender<isize>) {
         let _ = DestroyWindow(hwnd);
     }
 }
-

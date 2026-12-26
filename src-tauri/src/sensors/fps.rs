@@ -9,4 +9,3 @@ impl FpsSampler {
         None
     }
 }
-

@@ -10,16 +10,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
-use windows::Win32::NetworkManagement::IpHelper::;
+use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Networking::WinSock::AF_INET;
-use windows::Win32::Storage::FileSystem::;
+use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::GetSystemTimes;
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct Reading { pub value: Option<f64>, pub unit: &’static str, pub min: Option<f64>, pub max: Option<f64>, pub source: &’static str }
+pub struct Reading { pub value: Option<f64>, pub unit: &'static str, pub min: Option<f64>, pub max: Option<f64>, pub source: &'static str }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {
@@ -78,34 +78,32 @@ impl SensorHub {
         SensorHub { shared }
     }
 
-
-pub fn snapshot(&self) -> Snapshot {
-    self.shared.snap.lock().clone()
-}
-
-pub fn set_interval(&self, ms: u64) {
-    let mut interval = self.shared.interval.lock();
-    let ms = ms.clamp(100, 5000);
-    if *interval != ms {
-        *interval = ms;
-        self.shared.wake.notify_all();
+    pub fn snapshot(&self) -> Snapshot {
+        self.shared.snap.lock().clone()
     }
-}
 
+    pub fn set_interval(&self, ms: u64) {
+        let mut interval = self.shared.interval.lock();
+        let ms = ms.clamp(100, 5000);
+        if *interval != ms {
+            *interval = ms;
+            self.shared.wake.notify_all();
+        }
+    }
 }
 
 #[derive(Default)]
 struct Tracker(HashMap<String, (f64, f64)>);
 
 impl Tracker {
-    fn read(&mut self, key: &str, value: Option<f64>, unit: &’static str, source: &’static str) -> Reading {
+    fn read(&mut self, key: &str, value: Option<f64>, unit: &'static str, source: &'static str) -> Reading {
         if let Some(v) = value {
             let e = self.0.entry(key.to_string()).or_insert((v, v));
             e.0 = e.0.min(v);
             e.1 = e.1.max(v);
         }
         let range = self.0.get(key);
-        Reading { value, unit, min: range.map(|r| r.0), max: range.map(|r| r.1), source: if value.is_some() { source } else { “” } }
+        Reading { value, unit, min: range.map(|r| r.0), max: range.map(|r| r.1), source: if value.is_some() { source } else { "" } }
     }
 }
 
@@ -142,8 +140,8 @@ fn cpu_name() -> String {
     let err = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            w!(“HARDWARE\DESCRIPTION\System\CentralProcessor\0”),
-            w!(“ProcessorNameString”),
+            w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
+            w!("ProcessorNameString"),
             RRF_RT_REG_SZ,
             None,
             Some(buf.as_mut_ptr().cast()),
@@ -207,14 +205,14 @@ fn disks() -> Vec<DiskInfo> {
         if mask & (1 << i) == 0 {
             continue;
         }
-        let mount = format!(“{}:\”, (b’A’ + i) as char);
+        let mount = format!("{}:\\", (b'A' + i) as char);
         let root: Vec<u16> = mount.encode_utf16().chain(Some(0)).collect();
         let root = PCWSTR(root.as_ptr());
         unsafe {
             let kind = match GetDriveTypeW(root) {
-                2 => “removable”,
-                3 => “fixed”,
-                6 => “ramdisk”,
+                2 => "removable",
+                3 => "fixed",
+                6 => "ramdisk",
                 _ => continue,
             };
             let (mut total, mut free) = (0u64, 0u64);
@@ -262,9 +260,9 @@ fn nets(prev: &mut HashMap<String, (u64, u64, Instant)>) -> Vec<NetInfo> {
             let name = a.FriendlyName.to_string().unwrap_or_default();
             let mut ipv4 = String::new();
             let ua = a.FirstUnicastAddress;
-            if !ua.is_null() && !(ua).Address.lpSockaddr.is_null() {
-                let d = ((*ua).Address.lpSockaddr).sa_data;
-                ipv4 = format!(“{}.{}.{}.{}”, d[2] as u8, d[3] as u8, d[4] as u8, d[5] as u8);
+            if !ua.is_null() && !(*ua).Address.lpSockaddr.is_null() {
+                let d = (*(*ua).Address.lpSockaddr).sa_data;
+                ipv4 = format!("{}.{}.{}.{}", d[2] as u8, d[3] as u8, d[4] as u8, d[5] as u8);
             }
             let mut row: MIB_IF_ROW2 = std::mem::zeroed();
             row.InterfaceLuid = a.Luid;
@@ -280,7 +278,7 @@ fn nets(prev: &mut HashMap<String, (u64, u64, Instant)>) -> Vec<NetInfo> {
             let speed = a.TransmitLinkSpeed;
             out.push(NetInfo {
                 name,
-                kind: match a.IfType { 6 => “ethernet”, 71 => “wifi”, _ => “other” }.into(),
+                kind: match a.IfType { 6 => "ethernet", 71 => "wifi", _ => "other" }.into(),
                 link_mbps: (speed > 0 && speed != u64::MAX).then(|| speed as f64 / 1e6),
                 ipv4,
                 down_bps: down,
@@ -307,92 +305,89 @@ impl Sampler {
         }
     }
 
-
-fn cpu_usage(&mut self) -> Option<f64> {
-    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
-    let now = (filetime(idle), filetime(kernel) + filetime(user));
-    let prev = self.times.replace(now)?;
-    let total = now.1.checked_sub(prev.1).filter(|&t| t > 0)?;
-    let idle = now.0.saturating_sub(prev.0);
-    Some((total.saturating_sub(idle) as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
-}
+    fn cpu_usage(&mut self) -> Option<f64> {
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
+        let now = (filetime(idle), filetime(kernel) + filetime(user));
+        let prev = self.times.replace(now)?;
+        let total = now.1.checked_sub(prev.1).filter(|&t| t > 0)?;
+        let idle = now.0.saturating_sub(prev.0);
+        Some((total.saturating_sub(idle) as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
+    }
 
-fn gpus(&mut self) -> Vec<GpuSnapshot> {
-    let mut out = Vec::new();
-    for (i, a) in self.adapters.iter().enumerate() {
-        let dev = match (&self.nvml, a.nvml_index) {
-            (Some(n), Some(k)) => n.device_by_index(k).ok(),
-            _ => None,
+    fn gpus(&mut self) -> Vec<GpuSnapshot> {
+        let mut out = Vec::new();
+        for (i, a) in self.adapters.iter().enumerate() {
+            let dev = match (&self.nvml, a.nvml_index) {
+                (Some(n), Some(k)) => n.device_by_index(k).ok(),
+                _ => None,
+            };
+            let d = dev.as_ref();
+            let mem = d.and_then(|d| d.memory_info().ok());
+            let t = &mut self.track;
+            let mut read = |name: &str, v: Option<f64>, unit| t.read(&format!("gpu{i}.{name}"), v, unit, "NVML");
+            out.push(GpuSnapshot {
+                index: i as u32,
+                name: a.name.clone(),
+                vendor: match a.vendor_id { 0x10DE => "NVIDIA", 0x1002 => "AMD", 0x8086 => "Intel", _ => "Other" }.into(),
+                usage: read("usage", d.and_then(|d| d.utilization_rates().ok()).map(|u| u.gpu as f64), "%"),
+                temp: read("temp", d.and_then(|d| d.temperature(TemperatureSensor::Gpu).ok()).map(f64::from), "°C"),
+                power: read("power", d.and_then(|d| d.power_usage().ok()).map(|p| p as f64 / 1000.0), "W"),
+                clock_mhz: read("clock", d.and_then(|d| d.clock_info(Clock::Graphics).ok()).map(f64::from), "MHz"),
+                mem_clock_mhz: read("mclock", d.and_then(|d| d.clock_info(Clock::Memory).ok()).map(f64::from), "MHz"),
+                vram_used_mb: read("vram", mem.as_ref().map(|m| m.used as f64 / 1_048_576.0), "MB"),
+                vram_total_mb: mem.as_ref().map(|m| m.total as f64 / 1_048_576.0).unwrap_or(a.vram_mb),
+                fan_pct: read("fan", d.and_then(|d| d.fan_speed(0).ok()).map(f64::from), "%"),
+                driver: d.and(self.nvml.as_ref()).and_then(|n| n.sys_driver_version().ok()).unwrap_or_default(),
+            });
+        }
+        out
+    }
+
+    fn sample(&mut self) -> Snapshot {
+        let usage = self.cpu_usage();
+        let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok();
+        let ram_used = ok.then(|| (mem.ullTotalPhys - mem.ullAvailPhys) as f64 / 1_048_576.0);
+
+        let mut power = SYSTEM_POWER_STATUS::default();
+        let has_power = unsafe { GetSystemPowerStatus(&mut power) }.is_ok();
+        let present = has_power && power.BatteryFlag != 255 && power.BatteryFlag & 128 == 0;
+        let percent = (present && power.BatteryLifePercent <= 100).then(|| power.BatteryLifePercent as f64);
+        let battery = BatteryInfo {
+            present,
+            percent: self.track.read("battery", percent, "%", "Windows"),
+            state: if !present { "" } else if power.BatteryFlag & 8 != 0 { "charging" } else if power.ACLineStatus == 1 { "plugged" } else { "discharging" }.into(),
+            minutes_left: (present && power.BatteryLifeTime != u32::MAX).then(|| power.BatteryLifeTime / 60),
+            health_pct: None,
         };
-        let d = dev.as_ref();
-        let mem = d.and_then(|d| d.memory_info().ok());
-        let t = &mut self.track;
-        let mut read = |name: &str, v: Option<f64>, unit| t.read(&format!("gpu{i}.{name}"), v, unit, "NVML");
-        out.push(GpuSnapshot {
-            index: i as u32,
-            name: a.name.clone(),
-            vendor: match a.vendor_id { 0x10DE => "NVIDIA", 0x1002 => "AMD", 0x8086 => "Intel", _ => "Other" }.into(),
-            usage: read("usage", d.and_then(|d| d.utilization_rates().ok()).map(|u| u.gpu as f64), "%"),
-            temp: read("temp", d.and_then(|d| d.temperature(TemperatureSensor::Gpu).ok()).map(f64::from), "°C"),
-            power: read("power", d.and_then(|d| d.power_usage().ok()).map(|p| p as f64 / 1000.0), "W"),
-            clock_mhz: read("clock", d.and_then(|d| d.clock_info(Clock::Graphics).ok()).map(f64::from), "MHz"),
-            mem_clock_mhz: read("mclock", d.and_then(|d| d.clock_info(Clock::Memory).ok()).map(f64::from), "MHz"),
-            vram_used_mb: read("vram", mem.as_ref().map(|m| m.used as f64 / 1_048_576.0), "MB"),
-            vram_total_mb: mem.as_ref().map(|m| m.total as f64 / 1_048_576.0).unwrap_or(a.vram_mb),
-            fan_pct: read("fan", d.and_then(|d| d.fan_speed(0).ok()).map(f64::from), "%"),
-            driver: d.and(self.nvml.as_ref()).and_then(|n| n.sys_driver_version().ok()).unwrap_or_default(),
-        });
-    }
-    out
-}
 
-fn sample(&mut self) -> Snapshot {
-    let usage = self.cpu_usage();
-    let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    let ok = unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok();
-    let ram_used = ok.then(|| (mem.ullTotalPhys - mem.ullAvailPhys) as f64 / 1_048_576.0);
-
-    let mut power = SYSTEM_POWER_STATUS::default();
-    let has_power = unsafe { GetSystemPowerStatus(&mut power) }.is_ok();
-    let present = has_power && power.BatteryFlag != 255 && power.BatteryFlag & 128 == 0;
-    let percent = (present && power.BatteryLifePercent <= 100).then(|| power.BatteryLifePercent as f64);
-    let battery = BatteryInfo {
-        present,
-        percent: self.track.read("battery", percent, "%", "Windows"),
-        state: if !present { "" } else if power.BatteryFlag & 8 != 0 { "charging" } else if power.ACLineStatus == 1 { "plugged" } else { "discharging" }.into(),
-        minutes_left: (present && power.BatteryLifeTime != u32::MAX).then(|| power.BatteryLifeTime / 60),
-        health_pct: None,
-    };
-
-    let gpus = self.gpus();
-    let vram_used = gpus.first().map(|g| g.vram_used_mb.clone()).unwrap_or_default();
-    let vram_total = gpus.first().map(|g| g.vram_total_mb).unwrap_or(0.0);
-    Snapshot {
-        ts_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
-        fps: Reading { unit: "fps", ..Default::default() },
-        frametime: Reading { unit: "ms", ..Default::default() },
-        cpu: CpuSnapshot {
-            name: self.cpu_name.clone(),
-            cores: self.cores,
-            threads: self.threads,
-            usage: self.track.read("cpu", usage, "%", "Windows"),
-            per_core: Vec::new(),
-            temp: Reading { unit: "°C", ..Default::default() },
-            power: Reading { unit: "W", ..Default::default() },
-            voltage: Reading { unit: "V", ..Default::default() },
-            clock_mhz: Reading { unit: "MHz", ..Default::default() },
-        },
-        gpus,
-        ram_used_mb: self.track.read("ram", ram_used, "MB", "Windows"),
-        ram_total_mb: if ok { mem.ullTotalPhys as f64 / 1_048_576.0 } else { 0.0 },
-        vram_used_mb: vram_used,
-        vram_total_mb: vram_total,
-        disks: disks(),
-        nets: nets(&mut self.net_prev),
-        battery,
+        let gpus = self.gpus();
+        let vram_used = gpus.first().map(|g| g.vram_used_mb.clone()).unwrap_or_default();
+        let vram_total = gpus.first().map(|g| g.vram_total_mb).unwrap_or(0.0);
+        Snapshot {
+            ts_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+            fps: Reading { unit: "fps", ..Default::default() },
+            frametime: Reading { unit: "ms", ..Default::default() },
+            cpu: CpuSnapshot {
+                name: self.cpu_name.clone(),
+                cores: self.cores,
+                threads: self.threads,
+                usage: self.track.read("cpu", usage, "%", "Windows"),
+                per_core: Vec::new(),
+                temp: Reading { unit: "°C", ..Default::default() },
+                power: Reading { unit: "W", ..Default::default() },
+                voltage: Reading { unit: "V", ..Default::default() },
+                clock_mhz: Reading { unit: "MHz", ..Default::default() },
+            },
+            gpus,
+            ram_used_mb: self.track.read("ram", ram_used, "MB", "Windows"),
+            ram_total_mb: if ok { mem.ullTotalPhys as f64 / 1_048_576.0 } else { 0.0 },
+            vram_used_mb: vram_used,
+            vram_total_mb: vram_total,
+            disks: disks(),
+            nets: nets(&mut self.net_prev),
+            battery,
+        }
     }
 }
-
-}
-

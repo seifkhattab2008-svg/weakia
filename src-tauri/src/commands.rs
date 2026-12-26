@@ -13,7 +13,7 @@ pub struct AppState {
 }
 
 type Cmd<T> = Result<T, String>;
-const LATER: &str = “not implemented in this phase”;
+const LATER: &str = "not implemented in this phase";
 
 /// Saves and applies a change while the caller holds the settings lock.
 pub fn commit(state: &AppState, current: &mut Settings, next: Settings) -> Cmd<Settings> {
@@ -36,53 +36,53 @@ fn update(state: &AppState, f: impl FnOnce(&mut Settings)) -> Cmd<Settings> {
 }
 
 #[tauri::command]
-pub async fn get_snapshot(state: State<’_, AppState>) -> Cmd<Snapshot> {
+pub async fn get_snapshot(state: State<'_, AppState>) -> Cmd<Snapshot> {
     Ok(state.hub.snapshot())
 }
 
 #[tauri::command]
-pub async fn get_device_info(state: State<’_, AppState>) -> Cmd<Value> {
+pub async fn get_device_info(state: State<'_, AppState>) -> Cmd<Value> {
     let s = state.hub.snapshot();
     Ok(json!({
-        “cpu”: { “name”: s.cpu.name, “cores”: s.cpu.cores, “threads”: s.cpu.threads },
-        “gpus”: s.gpus, “ram_total_mb”: s.ram_total_mb, “disks”: s.disks,
-        “nets”: s.nets, “battery”: s.battery, “elevated”: admin::is_elevated()
+        "cpu": { "name": s.cpu.name, "cores": s.cpu.cores, "threads": s.cpu.threads },
+        "gpus": s.gpus, "ram_total_mb": s.ram_total_mb, "disks": s.disks,
+        "nets": s.nets, "battery": s.battery, "elevated": admin::is_elevated()
     }))
 }
 
 #[tauri::command]
-pub async fn get_settings(state: State<’_, AppState>) -> Cmd<Settings> {
+pub async fn get_settings(state: State<'_, AppState>) -> Cmd<Settings> {
     Ok(state.settings.lock().clone())
 }
 
 #[tauri::command]
-pub async fn set_settings(state: State<’_, AppState>, settings: Settings) -> Cmd<Settings> {
+pub async fn set_settings(state: State<'_, AppState>, settings: Settings) -> Cmd<Settings> {
     update(&state, |s| *s = settings)
 }
 
 #[tauri::command]
-pub async fn reset_page(state: State<’_, AppState>, page: String) -> Cmd<Settings> {
+pub async fn reset_page(state: State<'_, AppState>, page: String) -> Cmd<Settings> {
     let mut current = state.settings.lock();
     let next = settings::reset_page(&current, &page)?;
     commit(&state, &mut current, next)
 }
 
 #[tauri::command]
-pub async fn reset_all(state: State<’_, AppState>) -> Cmd<Settings> {
+pub async fn reset_all(state: State<'_, AppState>) -> Cmd<Settings> {
     let mut current = state.settings.lock();
     let next = settings::reset_all(&current);
     commit(&state, &mut current, next)
 }
 
 #[tauri::command]
-pub async fn undo_page(state: State<’_, AppState>, page: String) -> Cmd<Settings> {
+pub async fn undo_page(state: State<'_, AppState>, page: String) -> Cmd<Settings> {
     let mut current = state.settings.lock();
     let next = settings::undo_page(&current, &page)?;
     commit(&state, &mut current, next)
 }
 
 #[tauri::command]
-pub async fn get_styles() -> Cmd<Vecstyles::StyleMeta> {
+pub async fn get_styles() -> Cmd<Vec<styles::StyleMeta>> {
     Ok(styles::all_styles())
 }
 
@@ -92,36 +92,36 @@ pub async fn preview_style() -> Cmd<()> {
 }
 
 #[tauri::command]
-pub async fn overlay_set_enabled(state: State<’, AppState>, enabled: bool) -> Cmd<()> {
-    update(&state, |s| s.overlay.enabled = enabled).map(|| ())
+pub async fn overlay_set_enabled(state: State<'_, AppState>, enabled: bool) -> Cmd<()> {
+    update(&state, |s| s.overlay.enabled = enabled).map(|_| ())
 }
 
 #[tauri::command]
-pub async fn overlay_set_style(state: State<’, AppState>, style: String) -> Cmd<()> {
+pub async fn overlay_set_style(state: State<'_, AppState>, style: String) -> Cmd<()> {
     if !styles::all_styles().iter().any(|s| s.id == style) {
-        return Err(format!(“unknown style: {style}”));
+        return Err(format!("unknown style: {style}"));
     }
-    update(&state, |s| s.overlay.style = style).map(|| ())
+    update(&state, |s| s.overlay.style = style).map(|_| ())
 }
 
 #[tauri::command]
-pub async fn overlay_set_options(state: State<’, AppState>, options: OverlaySettings) -> Cmd<()> {
-    update(&state, |s| s.overlay = options).map(|| ())
+pub async fn overlay_set_options(state: State<'_, AppState>, options: OverlaySettings) -> Cmd<()> {
+    update(&state, |s| s.overlay = options).map(|_| ())
 }
 
 #[tauri::command]
-pub async fn overlay_move(state: State<’, AppState>, x: i32, y: i32) -> Cmd<()> {
+pub async fn overlay_move(state: State<'_, AppState>, x: i32, y: i32) -> Cmd<()> {
     update(&state, |s| {
-        s.overlay.position = “custom”.into();
+        s.overlay.position = "custom".into();
         s.overlay.custom_x = x;
         s.overlay.custom_y = y;
     })
-    .map(|| ())
+    .map(|_| ())
 }
 
 #[tauri::command]
-pub async fn overlay_lock(state: State<’, AppState>, locked: bool) -> Cmd<()> {
-    update(&state, |s| s.overlay.locked = locked).map(|| ())
+pub async fn overlay_lock(state: State<'_, AppState>, locked: bool) -> Cmd<()> {
+    update(&state, |s| s.overlay.locked = locked).map(|_| ())
 }
 
 #[tauri::command]
@@ -160,13 +160,13 @@ pub async fn filters_original() -> Cmd<()> {
 }
 
 #[tauri::command]
-pub async fn hotkeys_set(state: State<’, AppState>, hotkeys: Hotkeys) -> Cmd<()> {
+pub async fn hotkeys_set(state: State<'_, AppState>, hotkeys: Hotkeys) -> Cmd<()> {
     let previous = state.settings.lock().general.hotkeys.clone();
     if let Err(failed) = hotkeys::register(&hotkeys) {
         let _ = hotkeys::register(&previous);
-        return Err(format!(“could not register: {}”, failed.join(“, “)));
+        return Err(format!("could not register: {}", failed.join(", ")));
     }
-    update(&state, |s| s.general.hotkeys = hotkeys).map(|| ())
+    update(&state, |s| s.general.hotkeys = hotkeys).map(|_| ())
 }
 
 #[tauri::command]
@@ -177,7 +177,7 @@ pub async fn admin_status() -> Cmd<bool> {
 #[tauri::command]
 pub async fn admin_relaunch(app: AppHandle) -> Cmd<()> {
     if !admin::relaunch_elevated() {
-        return Err(“elevation was cancelled”.into());
+        return Err("elevation was cancelled".into());
     }
     app.exit(0);
     Ok(())
@@ -204,13 +204,12 @@ pub async fn panel_hide(app: AppHandle) -> Cmd<()> {
 #[tauri::command]
 pub async fn open_folder(path: String) -> Cmd<()> {
     if !std::path::Path::new(&path).is_dir() {
-        return Err(“folder not found”.into());
+        return Err("folder not found".into());
     }
-    std::process::Command::new(“explorer”).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn copy_to_clipboard() -> Cmd<()> {
     Err(LATER.into())
 }
-
