@@ -1,5 +1,5 @@
 use windows::core::Interface;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::{Direct3D::*, Direct3D11::*, Dxgi::*};
 
 #[derive(Debug, serde::Serialize)]
@@ -34,7 +34,7 @@ fn create(adapter: Option<&IDXGIAdapter1>) -> windows::core::Result<ID3D11Device
                 None, D3D11_SDK_VERSION, Some(&mut device), None, None)?,
         }
     }
-    Ok(device.expect("device returned on success"))
+    device.ok_or_else(|| windows::core::Error::from(E_FAIL))
 }
 
 /// The hardware adapter with the least dedicated memory, checked with DXGI duplication.
