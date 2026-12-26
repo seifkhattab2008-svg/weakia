@@ -10,13 +10,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use crate::overlay::{self, OverlayHandle};
 
-const PAGES: [(&str, &str, &str); 10] = [
+const PAGES: [(&str, &str, &str); 12] = [
     ("01-device.png", "device", "en"), ("02-styles.png", "styles", "en"),
     ("03-items.png", "items", "en"), ("04-overlay.png", "overlay", "en"),
     ("05-recording.png", "recording", "en"), ("06-screenshots.png", "screenshots", "en"),
 
     ("07-filters.png", "filters", "en"), ("08-general.png", "general", "en"),
     ("09-about.png", "about", "en"), ("10-about-ar.png", "device", "ar"),
+    ("11-items-ar.png", "items", "ar"), ("12-overlay-ar.png", "overlay", "ar"),
 ];
 
 /// A capture mode requested on the command line, with its output folder.
@@ -30,8 +31,8 @@ pub fn arg() -> Option<Job> {
     let flag = args.find(|a| a == "--capture-pages" || a == "--capture-overlay")?;
     let dir = PathBuf::from(args.next()?);
     Some(Job { overlay: flag == "--capture-overlay", dir })
-}
 
+}
 
 pub fn start(app: &App, job: Job) {
     let app = app.handle().clone();
@@ -47,8 +48,8 @@ fn log(dir: &Path, message: &str) {
     let _ = out.flush();
     let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("capture-log.txt"));
     if let Ok(mut file) = file {
-        let _ = writeln!(file, "{message}");
 
+        let _ = writeln!(file, "{message}");
     }
 }
 
@@ -64,8 +65,8 @@ fn find_window(app: &AppHandle) -> Option<WebviewWindow> {
 
 /// Uses the app's switch function, or clicks the sidebar button if it is missing.
 fn switch_script(page: &str, lang: &str) -> String {
-    let dir = if lang == "ar" { "rtl" } else { "ltr" };
 
+    let dir = if lang == "ar" { "rtl" } else { "ltr" };
     format!(
         "(function go(n) {{ \
            if (window.weakiaShow) {{ window.weakiaShow('{page}', '{lang}'); return; }} \
@@ -81,8 +82,8 @@ fn switch_script(page: &str, lang: &str) -> String {
 fn run(app: &AppHandle, dir: &Path) -> i32 {
     if let Err(e) = std::fs::create_dir_all(dir) {
         log(dir, &format!("cannot create {}: {e}", dir.display()));
-        return 1;
 
+        return 1;
     }
     log(dir, "waiting for the panel window");
     let Some(window) = find_window(app) else {
@@ -98,8 +99,8 @@ fn run(app: &AppHandle, dir: &Path) -> i32 {
         ("always on top", window.set_always_on_top(true)),
         ("focus", window.set_focus()),
     ] {
-        if let Err(e) = result { log(dir, &format!("{step} failed: {e}")); }
 
+        if let Err(e) = result { log(dir, &format!("{step} failed: {e}")); }
     }
 
     log(dir, "letting the UI load for 5 s");
@@ -115,8 +116,8 @@ fn run(app: &AppHandle, dir: &Path) -> i32 {
         match super::shot::capture_png(&dir.join(file)) {
             Ok(()) => {
                 written += 1;
-                log(dir, &format!("{file}: written"));
 
+                log(dir, &format!("{file}: written"));
             }
             Err(e) => log(dir, &format!("{file}: capture failed: {e}")),
         }
@@ -132,8 +133,8 @@ unsafe extern "system" fn collect_window(window: HWND, data: LPARAM) -> BOOL {
 }
 
 /// Visible top-level windows of other processes, front to back.
-fn other_windows() -> Vec<HWND> {
 
+fn other_windows() -> Vec<HWND> {
     let mut all: Vec<HWND> = Vec::new();
     let _ = unsafe { EnumWindows(Some(collect_window), LPARAM(&mut all as *mut _ as isize)) };
     all.retain(|&window| {
@@ -166,8 +167,8 @@ fn open_background(dir: &Path) -> Option<HWND> {
                 opened = other_windows().into_iter().find(|&w| is_notepad(w) && !before.contains(&w));
                 if opened.is_some() { break; }
             }
-        }
 
+        }
         Err(e) => log(dir, &format!("cannot start notepad: {e}")),
     }
 
@@ -183,8 +184,8 @@ fn open_background(dir: &Path) -> Option<HWND> {
     };
 
     unsafe {
-        let _ = ShowWindow(window, SW_MAXIMIZE);
 
+        let _ = ShowWindow(window, SW_MAXIMIZE);
         // Raise it even if Windows refuses the focus change. The overlay puts
         // itself back on top at its next redraw.
         let _ = SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -200,8 +201,8 @@ fn shoot(dir: &Path, file: &str) -> bool {
         Ok(()) => {
             log(dir, &format!("{file}: written"));
             true
-        }
 
+        }
         Err(e) => {
             log(dir, &format!("{file}: capture failed: {e}"));
             false
@@ -217,8 +218,8 @@ fn run_overlay(app: &AppHandle, dir: &Path) -> i32 {
         return 1;
     }
     log(dir, "waiting for the panel window");
-    let Some(window) = find_window(app) else {
 
+    let Some(window) = find_window(app) else {
         log(dir, "no window appeared within 60 s");
         return 1;
     };
@@ -234,8 +235,8 @@ fn run_overlay(app: &AppHandle, dir: &Path) -> i32 {
     let mut written = 0;
     let mut background = None;
 
-    let enabled = tauri::async_runtime::block_on(overlay::commands::overlay_set_enabled(
 
+    let enabled = tauri::async_runtime::block_on(overlay::commands::overlay_set_enabled(
         app.state::<OverlayHandle>(),
         true,
     ));
@@ -251,8 +252,8 @@ fn run_overlay(app: &AppHandle, dir: &Path) -> i32 {
                 let changed = tauri::async_runtime::block_on(overlay::commands::overlay_set_style(
                     app.state::<OverlayHandle>(),
                     style.id.to_string(),
-                ));
 
+                ));
                 match changed {
                     Ok(()) => {
                         log(dir, &format!("style switched to {}", style.id));
@@ -268,8 +269,8 @@ fn run_overlay(app: &AppHandle, dir: &Path) -> i32 {
 
     // process::exit skips the normal exit handler, so clean up here.
     super::commands::stop_now();
-    app.state::<OverlayHandle>().shutdown();
 
+    app.state::<OverlayHandle>().shutdown();
     log(dir, "overlay shut down");
     if let Err(e) = crate::settings::update(|s| s.overlay = original) {
         log(dir, &format!("cannot restore the overlay settings: {e}"));

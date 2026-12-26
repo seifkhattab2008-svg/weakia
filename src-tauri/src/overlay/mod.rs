@@ -14,7 +14,14 @@ use crate::sensors::Snapshot;
 use crate::settings::{OverlaySettings, Settings};
 
 static MOVED: AtomicBool = AtomicBool::new(false);
+
 type Source = Arc<dyn Fn() -> Snapshot + Send + Sync>;
+
+/// Distance of the preset positions from the edges of the work area. A title bar
+/// taller than this is still partly covered in the top positions.
+const INSET: i32 = 24;
+/// The smallest distance a preset position may be clamped to.
+const MIN_MARGIN: i32 = 16;
 
 enum Msg { Apply(Box<Settings>), Enabled(bool), Style(String), Recording(bool), Quit }
 
@@ -24,6 +31,7 @@ impl OverlayHandle {
     pub fn start(
         source: impl Fn() -> Snapshot + Send + Sync + 'static,
         settings: Settings,
+
         on_visible: impl Fn(bool) + Send + 'static,
         on_moved: impl Fn() + Send + 'static,
     ) -> Self {
@@ -40,6 +48,7 @@ impl OverlayHandle {
     pub fn apply(&self, s: &Settings) { let _ = self.tx.send(Msg::Apply(Box::new(s.clone()))); }
     pub fn shutdown(&self) {
         let _ = self.tx.send(Msg::Quit);
+
         if let Some(t) = self.thread.lock().unwrap().take() { let _ = t.join(); }
     }
 }
@@ -57,7 +66,8 @@ unsafe extern "system" fn collect(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARA
     true.into()
 }
 
-/// Bounds and DPI scale of the chosen monitor. Read on every draw, so display changes are picked up.
+
+/// Work area and DPI scale of the chosen monitor. Read on every draw, so display changes are picked up.
 unsafe fn monitor(index: usize) -> (RECT, f64) {
     let mut list: Vec<HMONITOR> = Vec::new();
     let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect), LPARAM(&mut list as *mut _ as isize));
@@ -66,20 +76,47 @@ unsafe fn monitor(index: usize) -> (RECT, f64) {
     let _ = GetMonitorInfoW(m, &mut info);
     let (mut x, mut y) = (96, 96);
     let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-    (info.rcMonitor, x as f64 / 96.0)
+    (info.rcWork, x as f64 / 96.0)
 }
 
-fn place(o: &OverlaySettings, m: RECT, w: i32, h: i32) -> (i32, i32) {
-    let (l, c, r) = (m.left + 12, (m.left + m.right - w) / 2, m.right - w - 12);
-    let (t, b) = (m.top + 12, m.bottom - h - 12);
-    match o.position.as_str() {
+fn place(o: &OverlaySettings, work: RECT, w: i32, h: i32) -> (i32, i32) {
+    if o.position == "custom" {
+        return (o.custom_x, o.custom_y);
+
+    }
+    let (l, c, r) = (work.left + INSET, (work.left + work.right - w) / 2, work.right - w - INSET);
+    let (t, b) = (work.top + INSET, work.bottom - h - INSET);
+    let (x, y) = match o.position.as_str() {
         "top" => (c, t),
         "top-right" => (r, t),
         "bottom-left" => (l, b),
         "bottom" => (c, b),
         "bottom-right" => (r, b),
-        "custom" => (o.custom_x, o.custom_y),
         _ => (l, t),
+    };
+    let (min_x, min_y) = (work.left + MIN_MARGIN, work.top + MIN_MARGIN);
+    (
+        x.clamp(min_x, (work.right - w - MIN_MARGIN).max(min_x)),
+        y.clamp(min_y, (work.bottom - h - MIN_MARGIN).max(min_y)),
+    )
+
+}
+
+/// Draws the plate, scaled down if needed so that all of it fits in the work area.
+fn compose(o: &mut OverlaySettings, snapshot: &Snapshot, work: RECT) -> render::Canvas {
+    let max_w = (work.right - work.left - 2 * INSET).max(1);
+    let max_h = (work.bottom - work.top - 2 * INSET).max(1);
+    let mut attempt = 0;
+    loop {
+        let mut cv = render::Canvas::new(&o.font_family, o.font_weight >= 600, o.crisp);
+        styles::draw(&o.style, snapshot, o, &mut cv);
+        let (w, h) = cv.size();
+        attempt += 1;
+        if (w <= max_w && h <= max_h) || attempt == 4 {
+            return cv;
+        }
+        o.ui_scale *= (max_w as f64 / w as f64).min(max_h as f64 / h as f64) * 0.97;
+
     }
 }
 
@@ -96,6 +133,7 @@ unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, px: &[u8], alpha: 
     };
     let mut bits = std::ptr::null_mut();
     if let Ok(bmp) = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
+
         std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
         let old = SelectObject(mem, bmp);
         let (pos, size, src) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT::default());
@@ -112,6 +150,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let Ok(module) = GetModuleHandleW(None) else { return };
+
         let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: module.into(), lpszClassName: w!("weakia_hud"), ..Default::default() };
         RegisterClassW(&class);
         let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
@@ -128,6 +167,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
             let target = if visible { 255 } else { 0 };
             let wait = if alpha != target || !s.overlay.locked { 16 } else { 50 };
             match rx.recv_timeout(Duration::from_millis(wait)) {
+
                 Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(msg) => {
                     match msg {
@@ -144,6 +184,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&msg);
+
             }
             if MOVED.swap(false, Ordering::Relaxed) {
                 let mut rc = RECT::default();
@@ -160,6 +201,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
                 dirty = true;
             }
             if dirty {
+
                 let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
                 if s.overlay.locked { style |= WS_EX_TRANSPARENT.0 } else { style &= !WS_EX_TRANSPARENT.0 }
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
@@ -173,13 +215,13 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
             }
             let render_due = dirty || last.elapsed() >= Duration::from_millis((s.overlay.interval_ms as u64).max(100));
             if render_due && (visible || alpha > 0) {
-                let (bounds, dpi) = monitor(s.overlay.monitor as usize);
+                let (work, dpi) = monitor(s.overlay.monitor as usize);
                 let mut o = s.overlay.clone();
-                o.ui_scale = (o.ui_scale as f64 * dpi) as _;
-                let mut cv = render::Canvas::new(&o.font_family, o.font_weight >= 600, o.crisp);
-                styles::draw(&o.style, &source(), &o, &mut cv);
+                o.ui_scale *= dpi;
+
+                let cv = compose(&mut o, &source(), work);
                 let (w, h, px) = cv.rasterize();
-                let (x, y) = place(&o, bounds, w, h);
+                let (x, y) = place(&o, work, w, h);
                 frame = Some((x, y, w, h, px));
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 last = Instant::now();
@@ -193,6 +235,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
                 if let Some((x, y, w, h, px)) = &frame {
                     present(hwnd, *x, *y, *w, *h, px, alpha);
                 }
+
             }
         }
         on_visible(false);
