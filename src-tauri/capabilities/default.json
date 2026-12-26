@@ -1,7 +1,7 @@
 {
   "identifier": "default",
-  "description": "Panel window permissions",
-  "windows": ["panel"],
+  "description": "Main and in-game panel permissions",
+  "windows": ["panel", "ingame"],
   "permissions": [
     "core:default",
     "core:event:default",

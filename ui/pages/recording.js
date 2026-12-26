@@ -34,6 +34,17 @@ window.pages.recording = async root => {
     return b;
   };
 
+  const folder = field('Folder', r, 'folder', 'text', save);
+  const browse = el('button', { textContent: 'Browse' });
+  browse.onclick = async () => {
+    try {
+      const chosen = await invoke('pick_folder', { start: r.folder });
+      if (!chosen) return;
+      r.folder = folder.querySelector('input').value = chosen;
+      await save();
+    } catch (e) { wk.error(e); }
+  };
+
   root.replaceChildren(el('h2', { textContent: 'Recording' }),
     field('Resolution', r, 'resolution', ['source', '1280x720', '1920x1080', '2560x1440', '3840x2160', 'custom'], save),
     field('Custom width', r, 'custom_width', 'number', save, { min: 320, step: 2 }),
@@ -41,7 +52,11 @@ window.pages.recording = async root => {
     field('FPS', r, 'fps', [30, 60, 120], save),
     field('Bitrate (Mbps)', r, 'bitrate_mbps', 'number', save, { min: 1, max: 200 }),
     field('Codec', r, 'codec', ['h264', 'hevc'], save),
-    field('Folder', r, 'folder', 'text', save),
+    el('div', { className: 'folder-row' }, folder, browse,
+      button('Open folder', 'open_recordings_folder')),
+    field('Quality', r, 'quality', ['low', 'medium', 'high'], save),
+    field('System audio', r, 'system_audio', 'bool', save),
+    field('Microphone', r, 'mic', 'bool', save),
     field('Filename', r, 'filename', 'text', save),
     field('Hide overlay', r, 'hide_overlay', 'bool', save),
     field('Record on iGPU', r, 'use_igpu', 'bool', async () => { await save(); check(); }),

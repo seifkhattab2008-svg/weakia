@@ -58,5 +58,6 @@ pub async fn open_recordings_folder() -> Result<(), String> {
     if dir.is_empty() {
         dir = format!("{}\\Videos\\weakia", std::env::var("USERPROFILE").map_err(|e| e.to_string())?);
     }
+    let _ = std::fs::create_dir_all(&dir);
     std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }

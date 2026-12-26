@@ -20,7 +20,7 @@ extern "system" {
 const FORMAT: u32 = 0x200 | 0x8000;
 const MORE_DATA: u32 = 0x8000_07D2;
 
-pub struct Query(isize);
+pub struct Query(isize, std::cell::RefCell<Vec<u64>>);
 
 impl Query {
     pub fn new() -> Query {
@@ -28,7 +28,7 @@ impl Query {
         if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut handle) } != 0 {
             handle = 0;
         }
-        Query(handle)
+        Query(handle, Default::default())
     }
 
     pub fn add(&self, path: &str) -> Option<isize> {
@@ -50,7 +50,12 @@ impl Query {
             if PdhGetFormattedCounterArrayW(counter, FORMAT, &mut size, &mut count, std::ptr::null_mut()) != MORE_DATA {
                 return Vec::new();
             }
-            let mut buf = vec![0u64; size as usize / 8 + 1];
+            // One buffer per query, grown as needed and reused on every tick.
+            let mut buf = self.1.borrow_mut();
+            let needed = size as usize / 8 + 1;
+            if buf.len() < needed {
+                buf.resize(needed, 0);
+            }
             let items = buf.as_mut_ptr() as *mut Item;
             if PdhGetFormattedCounterArrayW(counter, FORMAT, &mut size, &mut count, items) != 0 {
                 return Vec::new();

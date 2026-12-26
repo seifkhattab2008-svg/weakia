@@ -1,6 +1,9 @@
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
+
+#[path = "audio.rs"]
+mod audio;
 use windows::core::{factory, Error, IInspectable, Interface, Result as WinResult, HSTRING};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
@@ -23,12 +26,14 @@ pub struct RecordingStatus {
 struct Config {
     resolution: String, custom_width: u32, custom_height: u32, fps: u32, bitrate_mbps: f64,
     codec: String, folder: String, filename: String, use_igpu: bool,
+    quality: String, system_audio: bool, mic: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { resolution: "source".into(), custom_width: 1920, custom_height: 1080, fps: 60, bitrate_mbps: 20.0,
-            codec: "h264".into(), folder: String::new(), filename: "weakia_{ts}".into(), use_igpu: false }
+            codec: "h264".into(), folder: String::new(), filename: "weakia_{ts}".into(), use_igpu: false,
+            quality: "high".into(), system_audio: false, mic: false }
     }
 }
 
@@ -128,11 +133,14 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
         let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_str()), None::<&IMFByteStream>, &attrs)?;
         let codec = if cfg.codec == "hevc" { MFVideoFormat_HEVC } else { MFVideoFormat_H264 };
         let output = media_type(&codec, w, h, fps)?;
-        output.SetUINT32(&MF_MT_AVG_BITRATE, (cfg.bitrate_mbps.clamp(1.0, 200.0) * 1e6) as u32)?;
+        // Quality scales the chosen bitrate: high keeps it as entered.
+        let scale = match cfg.quality.as_str() { "low" => 0.4, "medium" => 0.7, _ => 1.0 };
+        output.SetUINT32(&MF_MT_AVG_BITRATE, (cfg.bitrate_mbps.clamp(1.0, 200.0) * scale * 1e6) as u32)?;
         let stream = writer.AddStream(&output)?;
         let input = media_type(&MFVideoFormat_RGB32, w, h, fps)?;
         input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4)?;
         writer.SetInputMediaType(stream, &input, None::<&IMFAttributes>)?;
+        let (mut sound, sound_failed) = audio::Audio::open(&writer, cfg.system_audio, cfg.mic)?;
         writer.BeginWriting()?;
         session.StartCapture()?;
 
@@ -141,10 +149,13 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
             s.state = "recording".into();
             s.encoder = format!("{} on {gpu}", cfg.codec);
             s.path = path.clone();
+            if sound_failed {
+                s.error = Some("An audio device is unavailable; recording without it.".into());
+            }
         }
         let _ = ready.send(Ok(()));
 
-        let capture = || -> WinResult<()> {
+        let mut capture = || -> WinResult<()> {
             let period = Duration::from_secs_f64(1.0 / fps as f64);
             let (started, mut next) = (Instant::now(), Instant::now());
             let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -167,7 +178,15 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
                     context.CopyResource(st, &tex);
                     let mut map = D3D11_MAPPED_SUBRESOURCE::default();
                     context.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-                    for y in 0..h {
+                    // Unscaled frames are copied a row at a time.
+                    let same_size = (*sw, *sh) == (w, h);
+                    if same_size {
+                        for y in 0..h as usize {
+                            let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
+                            std::ptr::copy_nonoverlapping(row, pixels.as_mut_ptr().add(y * w as usize * 4), w as usize * 4);
+                        }
+                    }
+                    for y in 0..if same_size { 0 } else { h } {
                         let row = (map.pData as *const u8).add((y * *sh / h) as usize * map.RowPitch as usize) as *const u32;
                         for x in 0..w {
                             let p = row.add((x * *sw / w) as usize).read_unaligned();
@@ -199,6 +218,9 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
                     sample.SetSampleDuration(10_000_000 / fps as i64)?;
                     writer.WriteSample(stream, &sample)?;
                 }
+                if let Some(sound) = sound.as_mut() {
+                    sound.write(&writer, started.elapsed())?;
+                }
                 {
                     let mut s = status.lock().unwrap();
                     s.elapsed_s = started.elapsed().as_secs();
@@ -211,6 +233,7 @@ fn run(cfg: &Config, stop: &AtomicBool, status: &Shared, ready: &mpsc::Sender<Re
             Ok(())
         };
         let result = capture();
+        drop(sound);
         let _ = session.Close();
         let _ = pool.Close();
         let finished = writer.Finalize();

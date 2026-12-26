@@ -82,7 +82,10 @@ unsafe fn monitor(index: usize) -> (RECT, f64) {
 fn place(o: &OverlaySettings, work: RECT, w: i32, h: i32) -> (i32, i32) {
     if o.position == "custom" {
         return (o.custom_x, o.custom_y);
-
+    }
+    if o.position == "percent" {
+        let along = |start: i32, end: i32, size: i32, pct: f64| start + ((end - start - size).max(0) as f64 * pct.clamp(0.0, 100.0) / 100.0) as i32;
+        return (along(work.left, work.right, w, o.pos_x), along(work.top, work.bottom, h, o.pos_y));
     }
     let (l, c, r) = (work.left + INSET, (work.left + work.right - w) / 2, work.right - w - INSET);
     let (t, b) = (work.top + INSET, work.bottom - h - INSET);
@@ -117,6 +120,31 @@ fn compose(o: &mut OverlaySettings, snapshot: &Snapshot, work: RECT) -> render::
         }
         o.ui_scale *= (max_w as f64 / w as f64).min(max_h as f64 / h as f64) * 0.97;
 
+    }
+}
+
+/// Shows or hides the recording and microphone badges.
+unsafe fn indicators(windows: &[HWND; 2], s: &Settings, recording: bool) {
+    let (work, dpi) = monitor(s.overlay.monitor as usize);
+    let show = [recording, recording && s.recording.mic];
+    let places = [&s.overlay.record_indicator, &s.overlay.mic_indicator];
+    for (i, &hwnd) in windows.iter().enumerate() {
+        if !show[i] || places[i] == "off" {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            continue;
+        }
+        let cv = styles::indicator(i == 0, &s.overlay, dpi);
+        let (w, h, px) = cv.rasterize();
+        let mut o = s.overlay.clone();
+        o.position = places[i].clone();
+        let (x, mut y) = place(&o, work, w, h);
+        // Stack the microphone badge when both share a position.
+        if i == 1 && show[0] && places[0] == places[1] {
+            y += if places[1].starts_with("bottom") { -(h + 4) } else { h + 4 };
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        present(hwnd, x, y, w, h, &px, 255);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -157,15 +185,21 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
         let Ok(hwnd) = CreateWindowExW(ex, w!("weakia_hud"), w!("weakia"), WS_POPUP, 0, 0, 1, 1,
             HWND::default(), HMENU::default(), HINSTANCE::from(module), None) else { return };
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let badge = || CreateWindowExW(ex, w!("weakia_hud"), w!("weakia"), WS_POPUP, 0, 0, 1, 1,
+            HWND::default(), HMENU::default(), HINSTANCE::from(module), None);
+        let (Ok(rec_badge), Ok(mic_badge)) = (badge(), badge()) else { return };
+        let badges = [rec_badge, mic_badge];
+        styles::ARABIC.store(s.general.language == "ar", Ordering::Relaxed);
 
         let (mut alpha, mut recording, mut dirty) = (0u8, false, true);
         let mut last = Instant::now();
         let mut shown = None;
+        let mut changed = false;
         let mut frame: Option<(i32, i32, i32, i32, Vec<u8>)> = None;
         loop {
             let visible = s.overlay.enabled && !(recording && s.recording.hide_overlay);
             let target = if visible { 255 } else { 0 };
-            let wait = if alpha != target || !s.overlay.locked { 16 } else { 50 };
+            let wait = if alpha != target || !s.overlay.locked { 16 } else { 100 };
             match rx.recv_timeout(Duration::from_millis(wait)) {
 
                 Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -177,6 +211,8 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
                         Msg::Recording(on) => recording = on,
                         Msg::Quit => {}
                     }
+                    styles::ARABIC.store(s.general.language == "ar", Ordering::Relaxed);
+                    indicators(&badges, &s, recording);
                     dirty = true;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -201,7 +237,6 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
                 dirty = true;
             }
             if dirty {
-
                 let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
                 if s.overlay.locked { style |= WS_EX_TRANSPARENT.0 } else { style &= !WS_EX_TRANSPARENT.0 }
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
@@ -222,7 +257,10 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
                 let cv = compose(&mut o, &source(), work);
                 let (w, h, px) = cv.rasterize();
                 let (x, y) = place(&o, work, w, h);
-                frame = Some((x, y, w, h, px));
+                let next = Some((x, y, w, h, px));
+                // Unchanged readings do not repaint the window.
+                changed = next != frame;
+                frame = next;
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 last = Instant::now();
                 dirty = false;
@@ -231,7 +269,7 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
             if fading {
                 alpha = if target > alpha { alpha.saturating_add(32) } else { alpha.saturating_sub(32) };
             }
-            if fading || last.elapsed() < Duration::from_millis(1) {
+            if fading || std::mem::take(&mut changed) {
                 if let Some((x, y, w, h, px)) = &frame {
                     present(hwnd, *x, *y, *w, *h, px, alpha);
                 }
@@ -239,6 +277,8 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
             }
         }
         on_visible(false);
-        let _ = DestroyWindow(hwnd);
+        for window in [hwnd, badges[0], badges[1]] {
+            let _ = DestroyWindow(window);
+        }
     }
 }

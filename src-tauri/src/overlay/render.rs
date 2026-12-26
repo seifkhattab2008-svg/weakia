@@ -24,7 +24,7 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 
 enum Op {
     Rect { x: f32, y: f32, w: f32, h: f32, r: f32, color: u32 },
-    Text { x: f32, y: f32, s: Vec<u16>, size: i32, color: u32 },
+    Text { x: f32, y: f32, s: Vec<u16>, size: i32, color: u32, bold: bool },
 }
 
 /// Text is measured and drawn by GDI with the same font handles.
@@ -38,7 +38,7 @@ pub struct Canvas {
     bold: bool,
     crisp: bool,
     dc: HDC,
-    fonts: RefCell<HashMap<i32, HFONT>>,
+    fonts: RefCell<HashMap<(i32, bool), HFONT>>,
 }
 
 impl Canvas {
@@ -58,11 +58,11 @@ impl Canvas {
         size.round().max(6.0) as i32
     }
 
-    fn font(&self, size: i32) -> HFONT {
-        *self.fonts.borrow_mut().entry(size).or_insert_with(|| {
+    fn font(&self, size: i32, bold: bool) -> HFONT {
+        *self.fonts.borrow_mut().entry((size, bold)).or_insert_with(|| {
             let font = LOGFONTW {
                 lfHeight: -size,
-                lfWeight: if self.bold { 700 } else { 400 },
+                lfWeight: if bold { 700 } else { 400 },
                 lfCharSet: DEFAULT_CHARSET,
                 lfQuality: if self.crisp { NONANTIALIASED_QUALITY } else { ANTIALIASED_QUALITY },
 
@@ -73,9 +73,9 @@ impl Canvas {
         })
     }
 
-    fn extent(&self, s: &[u16], size: i32) -> (i32, i32) {
+    fn extent(&self, s: &[u16], size: i32, bold: bool) -> (i32, i32) {
         if s.is_empty() { return (0, 0); }
-        let font = self.font(size);
+        let font = self.font(size, bold);
         let mut out = SIZE::default();
         unsafe {
             SelectObject(self.dc, font);
@@ -87,7 +87,11 @@ impl Canvas {
 
     /// Pixel width and height of a string.
     pub fn measure(&self, s: &str, size: f32) -> (f32, f32) {
-        let (w, h) = self.extent(&wide(s), Self::pixel_size(size));
+        self.measure_weight(s, size, self.bold)
+    }
+
+    pub fn measure_weight(&self, s: &str, size: f32, bold: bool) -> (f32, f32) {
+        let (w, h) = self.extent(&wide(s), Self::pixel_size(size), bold);
         (w as f32, h as f32)
     }
 
@@ -113,12 +117,16 @@ impl Canvas {
     }
 
     pub fn text(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32) {
+        self.text_weight(x, y, s, size, color, self.bold);
+    }
+
+    pub fn text_weight(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32, bold: bool) {
         if s.is_empty() { return; }
         let (s, size) = (wide(s), Self::pixel_size(size));
-        let (w, h) = self.extent(&s, size);
+        let (w, h) = self.extent(&s, size, bold);
 
         self.include(x + w as f32, y + h as f32);
-        self.ops.push(Op::Text { x, y, s, size, color });
+        self.ops.push(Op::Text { x, y, s, size, color, bold });
     }
 
     pub fn glow(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32) {
@@ -142,14 +150,25 @@ impl Canvas {
         self.ops.insert(0, Op::Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32, r, color });
     }
 
+    /// Moves everything right and widens the canvas by the same amount on both sides.
+    pub fn shift(&mut self, dx: f32) {
+        if dx <= 0.0 { return; }
+        for op in &mut self.ops {
+            match op {
+                Op::Rect { x, .. } | Op::Text { x, .. } => *x += dx,
+            }
+        }
+        self.w += dx * 2.0;
+    }
+
     /// Returns (width, height, premultiplied BGRA), ready for a top-down DIB.
     pub fn rasterize(&self) -> (i32, i32, Vec<u8>) {
         let (w, h) = self.size();
         let mut px = vec![0u8; (w * h * 4) as usize];
         self.draw_rects(w, h, &mut px);
         for op in &self.ops {
-            if let Op::Text { x, y, s, size, color } = op {
-                self.draw_text(&mut px, (w, h), (x.round() as i32, y.round() as i32), s, *size, *color);
+            if let Op::Text { x, y, s, size, color, bold } = op {
+                self.draw_text(&mut px, (w, h), (x.round() as i32, y.round() as i32), s, (*size, *bold), *color);
 
             }
         }
@@ -191,8 +210,8 @@ impl Canvas {
 
     /// GDI does not write alpha, so the text is drawn white on black and used as
     /// a coverage mask for the requested colour.
-    fn draw_text(&self, px: &mut [u8], (w, h): (i32, i32), (x, y): (i32, i32), s: &[u16], size: i32, color: u32) {
-        let (tw, th) = self.extent(s, size);
+    fn draw_text(&self, px: &mut [u8], (w, h): (i32, i32), (x, y): (i32, i32), s: &[u16], (size, bold): (i32, bool), color: u32) {
+        let (tw, th) = self.extent(s, size, bold);
         if tw <= 0 || th <= 0 { return; }
         // Room for glyphs that reach beyond their advance width.
         let margin = (th / 4).max(2);
@@ -215,7 +234,7 @@ impl Canvas {
                 return;
             };
             let old = SelectObject(self.dc, bmp);
-            SelectObject(self.dc, self.font(size));
+            SelectObject(self.dc, self.font(size, bold));
             SetTextColor(self.dc, COLORREF(0x00FF_FFFF));
             SetBkMode(self.dc, TRANSPARENT);
 

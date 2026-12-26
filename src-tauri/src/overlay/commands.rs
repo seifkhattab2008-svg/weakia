@@ -43,7 +43,9 @@ pub async fn get_styles() -> Result<Vec<StyleMeta>, String> { Ok(styles::all_sty
 
 #[tauri::command]
 pub async fn preview_style(overlay: State<'_, OverlayHandle>, style_id: String) -> Result<String, String> {
-    let cfg = settings::load().overlay;
+    let all = settings::load();
+    styles::ARABIC.store(all.general.language == "ar", std::sync::atomic::Ordering::Relaxed);
+    let cfg = all.overlay;
     let mut cv = Canvas::new(&cfg.font_family, cfg.font_weight >= 600, cfg.crisp);
     styles::draw(&style_id, &overlay.snapshot(), &cfg, &mut cv);
     let (w, h, mut px) = cv.rasterize();

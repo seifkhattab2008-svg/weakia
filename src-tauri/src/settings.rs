@@ -15,13 +15,16 @@ macro_rules! section {
 }
 
 section!(OverlaySettings {
-    enabled: bool = true, style: String = "line".into(),
+    enabled: bool = true, style: String = "nvidia".into(),
     metrics: Vec<String> = ["fps", "cpu_usage", "gpu_usage", "gpu_temp"].map(String::from).to_vec(),
     show_units: bool = true, show_labels: bool = true, show_cpu_name: bool = false,
     font_family: String = "Segoe UI".into(), font_size: u32 = 16, font_weight: u32 = 400, crisp: bool = false,
     ui_scale: f64 = 1.0, accent: String = "#A855F7".into(), plate_opacity: f64 = 0.7, gpu_index: u32 = 0,
     position: String = "top-left".into(), monitor: u32 = 0, custom_x: i32 = 0, custom_y: i32 = 0,
     locked: bool = true, interval_ms: u64 = 1000,
+    // Used when position is "percent": 0 = left or top, 100 = right or bottom.
+    pos_x: f64 = 100.0, pos_y: f64 = 0.0, text_color: String = "#FFFFFF".into(),
+    record_indicator: String = "bottom-right".into(), mic_indicator: String = "bottom-right".into(),
 });
 
 section!(RecordingSettings {
