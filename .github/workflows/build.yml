@@ -1,50 +1,52 @@
 name: build
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
+on: [push, workflow_dispatch]
 
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - run: npm i -g @tauri-apps/cli@^2
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: tauri build --bundles nsis
-      - name: Smoke test
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build installer
+        run: cargo tauri build --bundles nsis
+
+      - name: Install
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
-          Start-Process $setup.FullName -ArgumentList '/S' -Wait
-          $dir = Join-Path $env:LOCALAPPDATA 'weakia'
-          $app = Start-Process (Join-Path $dir 'weakia.exe') -PassThru
-          Start-Sleep -Seconds 12
-          if ($app.HasExited) { throw "weakia exited early with code $($app.ExitCode)" }
-          New-Item -ItemType Directory -Force smoke | Out-Null
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save((Join-Path $PWD 'smoke/panel.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-          $g.Dispose(); $bmp.Dispose()
-          Stop-Process -Id $app.Id -Force
-          Start-Sleep -Seconds 2
-          Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
-      - uses: actions/upload-artifact@v4
-        with:
-          name: weakia-installer
-          path: src-tauri/target/release/bundle/nsis/*.exe
-      - uses: actions/upload-artifact@v4
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+
+      - name: Capture pages
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter weakia.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'weakia.exe not found after install' }
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'smoke\pages'
+          $p = Start-Process $exe.FullName -ArgumentList '--capture-pages', "`"$dir`"" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Capture timed out' }
+          if ($p.ExitCode -ne 0) {
+            Get-Content "$dir\capture-error.txt" -ErrorAction SilentlyContinue
+            throw "Capture exited with $($p.ExitCode)"
+          }
+          $count = @(Get-ChildItem $dir -Filter *.png).Count
+          if ($count -ne 10) { throw "Expected 10 PNGs, got $count" }
+
+      - name: Upload smoke results
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: weakia-smoke
           path: smoke/
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: weakia-installer
+          path: src-tauri/target/release/bundle/nsis/*.exe

@@ -1,6 +1,6 @@
 (() => {
   const { el, invoke } = wk;
-  const { listen } = window.__TAURI__.event;
+  const { listen, emit } = window.__TAURI__.event;
   const main = document.getElementById('content');
   const toastBox = document.getElementById('toast');
   const tabs = [...document.querySelectorAll('[role=tab]')];
@@ -112,7 +112,12 @@
     } catch (e) { toast(e); }
   };
 
+  window.weakiaShow = async (name, lang) => {
+    i18n.setLang(lang);
+    await show(name);
+  };
+
   listen('weakia://snapshot', e => live?.(e.payload));
   listen('weakia://error', e => toast(e.payload));
-  show(current);
+  show(current).then(() => emit('weakia://ready'));
 })();

@@ -42,8 +42,8 @@ window.pages.overlay = async root => {
     gpu,
     field('Show CPU name', o, 'show_cpu_name', 'bool', save),
     el('h3', { textContent: 'Hotkeys' }),
-    capture('Toggle overlay', 'toggle_overlay'),
-    capture('Open panel', 'open_panel'),
+    capture('Toggle overlay', 'overlay'),
+    capture('Open panel', 'panel'),
     capture('Record', 'record'),
     capture('Screenshot', 'screenshot'),
     warn);

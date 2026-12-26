@@ -1,85 +1,97 @@
-pub use crate::settings::Hotkeys;
-use once_cell::sync::OnceCell;
-use parking_lot::Mutex;
-use std::sync::mpsc;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use std::sync::{mpsc::{self, RecvTimeoutError}, OnceLock};
+use std::time::Duration;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY};
+use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY};
+use crate::settings::Hotkeys;
 
-type Request = (Hotkeys, mpsc::Sender<Result<(), Vec<String>>>);
+#[derive(Clone, Copy)]
+pub enum Action { Overlay, Panel, Record, Screenshot }
 
-struct Worker {
-    thread_id: u32,
-    queue: Mutex<mpsc::Sender<Request>>,
-}
+const ACTIONS: [Action; 4] = [Action::Overlay, Action::Panel, Action::Record, Action::Screenshot];
 
-static WORKER: OnceCell<Worker> = OnceCell::new();
+type Job = ([String; 4], mpsc::Sender<Vec<String>>);
+static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 
-/// Hotkeys belong to the thread that registers them, so one thread owns them all.
-pub fn init(app: tauri::AppHandle) {
-    WORKER.get_or_init(|| {
-        let (queue, requests) = mpsc::channel::<Request>();
-        let (ready, started) = mpsc::channel();
-        std::thread::spawn(move || unsafe {
+pub fn init(on_hotkey: impl Fn(Action) + Send + 'static) {
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::spawn(move || {
             let mut msg = MSG::default();
-            let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
-            let _ = ready.send(GetCurrentThreadId());
-            while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
-                if msg.message == WM_HOTKEY {
-                    crate::on_hotkey(&app, msg.wParam.0 as i32);
-                } else if msg.message == WM_APP {
-                    while let Ok((keys, reply)) = requests.try_recv() {
-                        let _ = reply.send(bind(&keys));
+            loop {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok((combos, reply)) => { let _ = reply.send(bind(&combos)); }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                while unsafe { PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE) }.as_bool() {
+                    if msg.message == WM_HOTKEY {
+                        if let Some(action) = ACTIONS.get(msg.wParam.0) { on_hotkey(*action); }
                     }
                 }
             }
         });
-        Worker { thread_id: started.recv().unwrap_or(0), queue: Mutex::new(queue) }
+        tx
     });
+}
+
+pub fn register(h: &Hotkeys) -> Result<(), Vec<String>> {
+    let tx = TX.get().ok_or_else(|| vec!["Hotkeys are not initialised.".to_string()])?;
+    let (reply, result) = mpsc::channel();
+    let combos = [h.overlay.clone(), h.panel.clone(), h.record.clone(), h.screenshot.clone()];
+    tx.send((combos, reply)).map_err(|e| vec![e.to_string()])?;
+    let errors = result.recv().map_err(|e| vec![e.to_string()])?;
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn bind(combos: &[String; 4]) -> Vec<String> {
+    for id in 0..4 {
+        let _ = unsafe { UnregisterHotKey(HWND::default(), id) };
+    }
+    let mut errors = Vec::new();
+    for (id, combo) in combos.iter().enumerate() {
+        if combo.is_empty() { continue; }
+        match parse(combo) {
+            Some((mods, key)) => {
+                if unsafe { RegisterHotKey(HWND::default(), id as i32, mods, key) }.is_err() {
+                    errors.push(format!("{combo} is already in use."));
+                }
+            }
+            None => errors.push(format!("{combo} is not a supported hotkey.")),
+        }
+    }
+    errors
 }
 
 fn parse(combo: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let mut mods = MOD_NOREPEAT;
     let mut key = None;
-    for part in combo.split('+').map(|p| p.trim().to_ascii_uppercase()) {
-        match part.as_str() {
-            "CTRL" => mods |= MOD_CONTROL,
-            "ALT" => mods |= MOD_ALT,
-            "SHIFT" => mods |= MOD_SHIFT,
-            "WIN" => mods |= MOD_WIN,
-            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => key = Some(k.as_bytes()[0] as u32),
-            k => {
-                let n: u32 = k.strip_prefix('F')?.parse().ok()?;
-                if !(1..=24).contains(&n) {
-                    return None;
-                }
-                key = Some(0x70 + n - 1);
-            }
+    for part in combo.split('+') {
+        match part {
+            "Ctrl" => mods = mods | MOD_CONTROL,
+            "Alt" => mods = mods | MOD_ALT,
+            "Shift" => mods = mods | MOD_SHIFT,
+            "Super" => mods = mods | MOD_WIN,
+            code => key = Some(virtual_key(code)?),
         }
     }
-    key.map(|k| (mods, k))
+    Some((mods, key?))
 }
 
-fn bind(keys: &Hotkeys) -> Result<(), Vec<String>> {
-    let mut failed = Vec::new();
-    for (id, combo) in [(1, &keys.overlay), (2, &keys.panel)] {
-        unsafe {
-            let _ = UnregisterHotKey(HWND::default(), id);
-            let ok = parse(combo).is_some_and(|(mods, vk)| RegisterHotKey(HWND::default(), id, mods, vk).is_ok());
-            if !ok {
-                failed.push(combo.clone());
-            }
-        }
+fn virtual_key(code: &str) -> Option<u32> {
+    let short = code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit")).unwrap_or(code);
+    if short.len() == 1 && short.as_bytes()[0].is_ascii_alphanumeric() {
+        return Some(short.as_bytes()[0].to_ascii_uppercase() as u32);
     }
-    if failed.is_empty() { Ok(()) } else { Err(failed) }
-}
-
-pub fn register(keys: &Hotkeys) -> Result<(), Vec<String>> {
-    let unavailable = || vec!["hotkey thread unavailable".to_string()];
-    let worker = WORKER.get().ok_or_else(unavailable)?;
-    let (reply, result) = mpsc::channel();
-    worker.queue.lock().send((keys.clone(), reply)).map_err(|_| unavailable())?;
-    unsafe { PostThreadMessageW(worker.thread_id, WM_APP, WPARAM(0), LPARAM(0)) }.map_err(|_| unavailable())?;
-    result.recv().map_err(|_| unavailable())?
+    if let Some(n) = code.strip_prefix("Numpad").and_then(|n| n.parse::<u32>().ok()) {
+        return (n <= 9).then_some(0x60 + n);
+    }
+    if let Some(n) = code.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
+        return (1..=24).contains(&n).then(|| 0x6F + n);
+    }
+    Some(match code {
+        "Space" => 0x20, "PageUp" => 0x21, "PageDown" => 0x22, "End" => 0x23,
+        "Home" => 0x24, "PrintScreen" => 0x2C, "Insert" => 0x2D, "Delete" => 0x2E,
+        _ => return None,
+    })
 }

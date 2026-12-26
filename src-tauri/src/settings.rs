@@ -2,10 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 macro_rules! section {
-    ($name:ident { $($f:ident : $t:ty = $d:expr),* $(,)? }) => {
+    ($name:ident { $($(#[$m:meta])* $f:ident : $t:ty = $d:expr),* $(,)? }) => {
         #[derive(Clone, Debug, Serialize, Deserialize)]
         #[serde(default)]
-        pub struct $name { $(pub $f: $t),* }
+        pub struct $name { $($(#[$m])* pub $f: $t),* }
         impl Default for $name {
             fn default() -> Self { Self { $($f: $d),* } }
         }
@@ -41,8 +41,12 @@ section!(FilterSettings {
 });
 
 section!(Hotkeys {
-    toggle_overlay: String = "Ctrl+Shift+KeyO".into(), open_panel: String = "Ctrl+Shift+KeyW".into(),
-    record: String = "Ctrl+Shift+KeyR".into(), screenshot: String = "Ctrl+Shift+KeyS".into(),
+    #[serde(alias = "toggle_overlay")]
+    overlay: String = "Ctrl+Shift+KeyO".into(),
+    #[serde(alias = "open_panel")]
+    panel: String = "Ctrl+Shift+KeyW".into(),
+    record: String = "Ctrl+Shift+KeyR".into(),
+    screenshot: String = "Ctrl+Shift+KeyS".into(),
 });
 
 section!(GeneralSettings {

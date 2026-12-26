@@ -30,9 +30,41 @@ fn toggle_overlay(app: &AppHandle) {
     app.state::<OverlayHandle>().apply(&s);
 }
 
+fn on_hotkey(app: &AppHandle, action: hotkeys::Action) {
+    use hotkeys::Action;
+    match action {
+        Action::Overlay => toggle_overlay(app),
+        Action::Panel => show_panel(app),
+        Action::Record => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let recording = capture::commands::recording_status().await
+                    .is_ok_and(|s| s.state == "recording");
+                let result = if recording {
+                    capture::commands::recording_stop().await
+                } else {
+                    capture::commands::recording_start(app.clone()).await
+                };
+                if let Err(e) = result { let _ = app.emit("weakia://error", e); }
+            });
+        }
+        Action::Screenshot => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = commands::screenshot_take().await {
+                    let _ = app.emit("weakia://error", e);
+                }
+            });
+        }
+    }
+}
+
 fn main() {
-    let s = settings::load();
-    if s.general.always_admin && !admin::is_elevated() {
+    let pages = capture::pages::arg();
+    let mut s = settings::load();
+    if pages.is_some() {
+        s.overlay.enabled = false;
+    } else if s.general.always_admin && !admin::is_elevated() {
         admin::relaunch_elevated();
     }
     let hub = Arc::new(sensors::SensorHub::start(s.overlay.interval_ms));
@@ -59,13 +91,16 @@ fn main() {
             }
             tray.build(app)?;
 
-            if let Err(errors) = hotkeys::register(&s.general.hotkeys) {
-                let _ = app.emit("weakia://error", errors.join(", "));
-            }
-
-            let f = &s.filters;
-            if f.brightness != 0.0 || f.contrast != 1.0 || f.saturation != 1.0 || f.hue != 0.0 || f.warmth != 0.0 {
-                let _ = filters::apply(f);
+            let handle = app.handle().clone();
+            hotkeys::init(move |action| on_hotkey(&handle, action));
+            if pages.is_none() {
+                if let Err(errors) = hotkeys::register(&s.general.hotkeys) {
+                    let _ = app.emit("weakia://error", errors.join(", "));
+                }
+                let f = &s.filters;
+                if f.brightness != 0.0 || f.contrast != 1.0 || f.saturation != 1.0 || f.hue != 0.0 || f.warmth != 0.0 {
+                    let _ = filters::apply(f);
+                }
             }
 
             let handle = app.handle().clone();
@@ -83,7 +118,11 @@ fn main() {
             });
 
             if let Some(w) = app.get_webview_window("main") {
-                let _ = if s.general.start_minimized { w.hide() } else { w.show() };
+                let hide = s.general.start_minimized && pages.is_none();
+                let _ = if hide { w.hide() } else { w.show() };
+            }
+            if let Some(dir) = pages {
+                capture::pages::start(app, dir);
             }
             Ok(())
         })
