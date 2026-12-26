@@ -152,7 +152,7 @@ fn main() {
             commands::screenshot_take, commands::filters_apply, commands::filters_reset,
             commands::filters_original, commands::hotkeys_set, commands::admin_status,
             commands::admin_relaunch, commands::app_quit, commands::panel_show, commands::panel_hide,
-            commands::open_folder, commands::copy_to_clipboard
+            commands::open_folder, commands::copy_to_clipboard, commands::reset_extremes
         ])
         .build(tauri::generate_context!())
         .expect("failed to build weakia");

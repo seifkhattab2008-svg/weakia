@@ -16,13 +16,28 @@ const PAGES = {
 };
 
 const TEXT = {
-  en: { device: "Device", styles: "Styles", items: "Items", overlay: "Overlay", recording: "Recording", screenshots: "Screenshots", filters: "Filters", general: "General", about: "About", soon: "Coming in the next build", usage: "Usage", temp: "Temperature", power: "Power", clock: "Clock", vram: "VRAM", fan: "Fan", used: "Used", now: "Now", min: "Min", max: "Max", cores: "cores", threads: "threads", total: "total" },
-  ar: { device: "الجهاز", styles: "الأنماط", items: "العناصر", overlay: "الطبقة", recording: "التسجيل", screenshots: "لقطات الشاشة", filters: "المرشحات", general: "عام", about: "حول", soon: "قادم في الإصدار التالي", usage: "الاستخدام", temp: "الحرارة", power: "الطاقة", clock: "التردد", vram: "ذاكرة الرسوميات", fan: "المروحة", used: "المستخدم", now: "الآن", min: "الأدنى", max: "الأعلى", cores: "أنوية", threads: "خيوط", total: "الإجمالي" },
+  en: {
+    device: "Device", styles: "Styles", items: "Items", overlay: "Overlay", recording: "Recording", screenshots: "Screenshots", filters: "Filters", general: "General", about: "About", soon: "Coming in the next build",
+    usage: "Usage", temp: "Temperature", power: "Power", voltage: "Voltage", clock: "Clock", memClock: "Memory clock", vram: "VRAM", fan: "Fan", used: "Used", charge: "Charge",
+    now: "Now", min: "Min", max: "Max", unit: "Unit", cores: "cores", threads: "threads", total: "total", arch: "Architecture", baseClock: "Base clock",
+    vendor: "Vendor", vramTotal: "Total VRAM", shared: "Shared memory", driver: "Driver", available: "Available", cached: "Cached", commit: "Committed", speed: "Speed", type: "Type",
+    storage: "Storage", network: "Network", battery: "Battery", free: "Free", link: "Link", down: "Download", up: "Upload", sessionDown: "Session download", sessionUp: "Session upload",
+    noBattery: "No battery", state: "State", charging: "Charging", plugged: "Plugged in", discharging: "Discharging", timeLeft: "Time left", health: "Health",
+    reset: "Reset min/max", copy: "Copy report", copied: "Copied", copyFailed: "Copy failed",
+  },
+  ar: {
+    device: "الجهاز", styles: "الأنماط", items: "العناصر", overlay: "الطبقة", recording: "التسجيل", screenshots: "لقطات الشاشة", filters: "المرشحات", general: "عام", about: "حول", soon: "قادم في الإصدار التالي",
+    usage: "الاستخدام", temp: "الحرارة", power: "الطاقة", voltage: "الجهد", clock: "التردد", memClock: "تردد الذاكرة", vram: "ذاكرة الرسوميات", fan: "المروحة", used: "المستخدم", charge: "الشحن",
+    now: "الآن", min: "الأدنى", max: "الأعلى", unit: "الوحدة", cores: "أنوية", threads: "خيوط", total: "الإجمالي", arch: "المعمارية", baseClock: "التردد الأساسي",
+    vendor: "الشركة", vramTotal: "إجمالي ذاكرة الرسوميات", shared: "الذاكرة المشتركة", driver: "التعريف", available: "المتاح", cached: "المخزنة مؤقتًا", commit: "المحجوزة", speed: "السرعة", type: "النوع",
+    storage: "التخزين", network: "الشبكة", battery: "البطارية", free: "الفارغ", link: "الاتصال", down: "التنزيل", up: "الرفع", sessionDown: "تنزيل الجلسة", sessionUp: "رفع الجلسة",
+    noBattery: "لا توجد بطارية", state: "الحالة", charging: "قيد الشحن", plugged: "موصول بالكهرباء", discharging: "على البطارية", timeLeft: "الوقت المتبقي", health: "صحة البطارية",
+    reset: "تصفير الأدنى والأعلى", copy: "نسخ التقرير", copied: "تم النسخ", copyFailed: "فشل النسخ",
+  },
 };
 
 let lang = "en";
 let page = "device";
-let last = null;
 const t = (key) => TEXT[lang][key] || key;
 
 function buildNav() {
@@ -53,39 +68,21 @@ function setLanguage(next) {
   $("lang").textContent = lang === "ar" ? "EN" : "ع";
   document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
   showPage(page);
-  if (last) render(last);
+  DevicePage.relabel();
 }
 
-const fmt = (value, unit, digits = 0) => (value == null ? "—" : `${value.toFixed(digits)} ${unit}`);
-
-function table(id, rows) {
-  const head = `<tr><th></th><th>${t("now")}</th><th>${t("min")}</th><th>${t("max")}</th></tr>`;
-  $(id).innerHTML = head + rows
-    .filter(([, r]) => r)
-    .map(([label, r]) => `<tr><td>${t(label)}</td><td><bdi>${fmt(r.value, r.unit)}</bdi></td><td><bdi>${fmt(r.min, r.unit)}</bdi></td><td><bdi>${fmt(r.max, r.unit)}</bdi></td></tr>`)
-    .join("");
-}
-
-function render(s) {
-  last = s;
-  const cpu = s.cpu;
-  $("cpu-name").textContent = cpu.name ? `${cpu.name} · ${cpu.cores} ${t("cores")} / ${cpu.threads} ${t("threads")}` : "—";
-  $("cpu-big").textContent = fmt(cpu.usage.value, "%");
-  table("cpu-table", [["usage", cpu.usage], ["temp", cpu.temp], ["power", cpu.power], ["clock", cpu.clock_mhz]]);
-
-  const gpu = s.gpus[0];
-  $("gpu-name").textContent = gpu ? gpu.name : "—";
-  $("gpu-big").textContent = gpu ? fmt(gpu.usage.value, "%") : "—";
-  table("gpu-table", gpu ? [["usage", gpu.usage], ["temp", gpu.temp], ["power", gpu.power], ["clock", gpu.clock_mhz], ["vram", gpu.vram_used_mb], ["fan", gpu.fan_pct]] : []);
-
-  const used = s.ram_used_mb.value;
-  $("ram-name").textContent = s.ram_total_mb ? `${(s.ram_total_mb / 1024).toFixed(1)} GB ${t("total")}` : "—";
-  $("ram-big").textContent = used == null || !s.ram_total_mb ? "—" : `${((used / s.ram_total_mb) * 100).toFixed(0)} %`;
-  table("ram-table", [["used", s.ram_used_mb]]);
+async function refreshInfo() {
+  if (page !== "device" || document.hidden) return;
+  try {
+    DevicePage.setInfo(await invoke("get_device_info"));
+  } catch (e) {
+    $("error").textContent = String(e);
+  }
 }
 
 async function init() {
   buildNav();
+  DevicePage.init($("device-root"), t);
   $("min").onclick = () => appWindow.minimize();
   $("close").onclick = () => appWindow.close();
   $("lang").onclick = async () => {
@@ -101,9 +98,11 @@ async function init() {
   setLanguage("en");
   try {
     setLanguage((await invoke("get_settings")).general.language);
-    await listen("weakia://snapshot", (e) => render(e.payload));
+    await listen("weakia://snapshot", (e) => DevicePage.update(e.payload));
     await listen("weakia://error", (e) => ($("error").textContent = e.payload));
-    render(await invoke("get_snapshot"));
+    DevicePage.update(await invoke("get_snapshot"));
+    await refreshInfo();
+    setInterval(refreshInfo, 2000);
   } catch (e) {
     $("error").textContent = String(e);
   }

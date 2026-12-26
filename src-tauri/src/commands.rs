@@ -43,11 +43,18 @@ pub async fn get_snapshot(state: State<'_, AppState>) -> Cmd<Snapshot> {
 #[tauri::command]
 pub async fn get_device_info(state: State<'_, AppState>) -> Cmd<Value> {
     let s = state.hub.snapshot();
+    let extras = state.hub.extras();
     Ok(json!({
-        "cpu": { "name": s.cpu.name, "cores": s.cpu.cores, "threads": s.cpu.threads },
+        "cpu": { "name": s.cpu.name, "cores": s.cpu.cores, "threads": s.cpu.threads, "arch": extras.arch, "base_mhz": extras.base_mhz },
         "gpus": s.gpus, "ram_total_mb": s.ram_total_mb, "disks": s.disks,
-        "nets": s.nets, "battery": s.battery, "elevated": admin::is_elevated()
+        "nets": s.nets, "battery": s.battery, "extras": extras, "elevated": admin::is_elevated()
     }))
+}
+
+#[tauri::command]
+pub async fn reset_extremes(state: State<'_, AppState>) -> Cmd<()> {
+    state.hub.reset_extremes();
+    Ok(())
 }
 
 #[tauri::command]

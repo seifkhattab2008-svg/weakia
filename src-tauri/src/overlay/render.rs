@@ -85,7 +85,10 @@ impl Renderer {
             ..Default::default()
         };
         let mut bits = std::ptr::null_mut();
-        let Ok(bmp) = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) else { return false };
+        // The GdiPlus glob exports a constant named `Ok`, so the full path is needed.
+        let std::result::Result::Ok(bmp) = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) else {
+            return false;
+        };
         let old = SelectObject(self.dc, bmp);
         self.bitmap = Some((bmp, old));
         self.bits = bits;
