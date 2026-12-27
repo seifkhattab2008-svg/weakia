@@ -1,6 +1,37 @@
 # weakia changes
 
+## Phase 4B: overlay look
+- Value colours, metric icons, hidden recording indicator, darker plate, maximum bar width, style suggestion, hide on game exit, in-game panel monitor, quick filter buttons. All off by default.
+- "Blurred plate" is a dimmed plate. Quick filter buttons work only while the position is unlocked.
+- Not compiled or run.
+
+## Phase 4A: metrics
+- New metrics in Items, grouped, each with an optional custom name. None is added to the default list.
+- Performance page: speed test, top programs, FPS per minute, session energy, fan chart, throttling and crash logs.
+- Always a dash: GPU latency (PresentMon not integrated) and charger wattage (not reported by Windows).
+- Skipped: network use per program (process counters do not separate network traffic).
+- Checked with `cargo check` for x86_64-pc-windows-gnu and a simulated browser. Not built with MSVC, not run on Windows.
+
 Copy the folders over your project. Paths are the real ones.
+
+## Phase 3, the rest of C8 and C9
+
+- Instant replay (off by default, disk-capped, optional hotkey), trim from the Library, separate microphone file, MKV (own writer, no new crate), camera bubble, auto bitrate, macro buttons, encoder choice, controller recording.
+- Screenshots: upload (catbox.moe, asks first), quick editor, OCR (built into Windows), smart name, controller capture, before/after, metrics on the picture, repeat last shot, countdown.
+- Checked with `cargo check` for x86_64-pc-windows-gnu. Not built with MSVC and not run on Windows.
+
+## Phase 3, parts of sub-steps 8 and 9
+
+- Mic mute hotkey (#73, unassigned by default), audio level meters (#72), hide cursor (#252), watermark (#264).
+- Screenshots: cursor on/off (#87), window (#90), region by coordinates (#91), JPEG with quality (#100).
+
+## Phase 3, sub-step 7 (recording core and library), partial
+
+- Capture source: whole monitor, one window, or part of a monitor (typed coordinates). Monitor choice for screenshots.
+- Stop after a set time; max file size; minimum free disk space.
+- Filename tags {game} {date} {time} {counter} {ts}. A name collision now gets _2, _3 and so on.
+- Library page: thumbnail, length, size, date; play, open folder, rename, delete (Recycle Bin).
+- Not done: instant replay (#65), drag-to-select region, and all of sub-steps 8 and 9.
 
 ## Latest session
 - Screenshots: Browse button for the save folder.

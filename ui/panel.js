@@ -37,7 +37,7 @@
   };
 
   const metrics = ['fps', 'frametime', 'cpu_usage', 'cpu_temp', 'cpu_power', 'cpu_clock', 'cpu_voltage',
-    'gpu_usage', 'gpu_temp', 'gpu_power', 'gpu_clock', 'gpu_voltage', 'gpu_mem_clock', 'vram', 'ram'];
+    'gpu_usage', 'gpu_temp', 'gpu_power', 'gpu_clock', 'gpu_voltage', 'gpu_mem_clock', 'vram', 'ram', 'session_time', 'alert'];
   const checks = metrics.map(id => {
     const box = el('input', { type: 'checkbox', checked: o.metrics.includes(id) });
     box.onchange = () => {
@@ -65,11 +65,21 @@
     } catch (e) { fail(e); }
   };
 
+  const macros = (s.recording.macros || []).map((m, i) => ({ ...m, i })).filter(m => m.keys)
+    .map(m => button(m.name || m.keys, () => invoke('macro_run', { index: m.i })));
+
   drawer.replaceChildren(
     el('header', {}, el('h2', { textContent: 'weakia' }), button('Close', close)),
     el('div', { className: 'actions' }, record, button('Take screenshot', () => invoke('ingame_screenshot')),
-      button('Open folder', () => invoke('open_recordings_folder'))),
+      button('Open folder', () => invoke('open_recordings_folder')),
+      ...(s.recording.replay ? [button('Save replay', async () => {
+        await invoke('replay_save');
+        message.textContent = t('Replay saved.');
+      })] : [])),
     message,
+    ...(macros.length ? [el('h3', { textContent: 'Macro buttons' }),
+      el('p', { className: 'warning', textContent: 'These send input to the game; anti-cheat may forbid it.' }),
+      el('div', { className: 'actions' }, ...macros)] : []),
     el('h3', { textContent: 'Overlay' }),
     toggle('Overlay enabled', o, 'enabled'),
     select('Position', o, 'position', ['top-left', 'top', 'top-right', 'bottom-left', 'bottom', 'bottom-right',

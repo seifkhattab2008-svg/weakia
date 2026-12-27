@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use base64::Engine;
 use tauri::State;
+use crate::{sensors::SensorHub, session::SessionEngine};
 use super::{render::Canvas, styles::{self, StyleMeta}, OverlayHandle};
 use crate::settings::{self, OverlaySettings, Settings};
 
@@ -38,6 +40,31 @@ pub async fn overlay_lock(overlay: State<'_, OverlayHandle>, locked: bool) -> Re
     update(&overlay, |s| s.overlay.locked = locked)
 }
 
+#[derive(serde::Serialize)]
+pub struct Suggestion { style: &'static str, game: String, key: String }
+
+/// A style for the running game and the overlay's screen. Only a hint: nothing is changed.
+#[tauri::command]
+pub async fn suggest_style(hub: State<'_, Arc<SensorHub>>, session: State<'_, SessionEngine>) -> Result<Option<Suggestion>, String> {
+    let o = settings::load().overlay;
+    let game = session.game();
+    if !o.style_hints || !session.running() || game.is_empty() { return Ok(None); }
+    let (area, dpi) = super::monitor_area(o.monitor as usize);
+    let (w, h) = ((area.right - area.left) as f64 / dpi, (area.bottom - area.top) as f64 / dpi);
+    let style = if w < 1600.0 {
+        "compact"
+    } else if h > 0.0 && w / h > 2.0 {
+        "line"
+    } else if hub.snapshot().fps.value.is_some_and(|f| f >= 144.0) {
+        "minimal"
+    } else {
+        "nvidia"
+    };
+    let key = format!("{game}|{style}");
+    if style == o.style || o.dismissed_hints.contains(&key) { return Ok(None); }
+    Ok(Some(Suggestion { style, game, key }))
+}
+
 #[tauri::command]
 pub async fn get_styles() -> Result<Vec<StyleMeta>, String> { Ok(styles::all_styles()) }
 
@@ -45,7 +72,7 @@ pub async fn get_styles() -> Result<Vec<StyleMeta>, String> { Ok(styles::all_sty
 pub async fn preview_style(overlay: State<'_, OverlayHandle>, style_id: String) -> Result<String, String> {
     let all = settings::load();
     styles::ARABIC.store(all.general.language == "ar", std::sync::atomic::Ordering::Relaxed);
-    let cfg = all.overlay;
+    let cfg = all.overlay_runtime();
     let mut cv = Canvas::new(&cfg.font_family, cfg.font_weight >= 600, cfg.crisp);
     styles::draw(&style_id, &overlay.snapshot(), &cfg, &mut cv);
     let (w, h, mut px) = cv.rasterize();

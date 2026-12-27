@@ -69,8 +69,8 @@ impl Device {
         self.ioctl(DEVICE_NUMBER, &[], &mut out).then(|| u32_at(&out, 4))
     }
 
-    /// NVMe SMART / health log: (temperature °C, percentage of life used).
-    fn nvme_health(&self) -> Option<(f64, u8)> {
+    /// NVMe SMART / health log: (temperature °C, percentage of life used, power-on hours).
+    fn nvme_health(&self) -> Option<(f64, u8, u64)> {
         // STORAGE_PROPERTY_QUERY header, then STORAGE_PROTOCOL_SPECIFIC_DATA:
         // device-specific property 50, NVMe (3), log page (2), health log (2), data at 40, 512 bytes.
         let words: [u32; 12] = [50, 0, 3, 2, 2, 0, 40, 512, 0, 0, 0, 0];
@@ -81,7 +81,7 @@ impl Device {
         }
         let log = &out[48..];
         let kelvin = u16::from_le_bytes([log[1], log[2]]);
-        (kelvin > 273).then(|| (kelvin as f64 - 273.0, log[5]))
+        (kelvin > 273).then(|| (kelvin as f64 - 273.0, log[5], u64::from_le_bytes(log[128..136].try_into().unwrap_or_default())))
     }
 
     /// The generic temperature property; works without admin on most drives.
@@ -114,6 +114,12 @@ impl Device {
             .find(|a| a[0] == 194 || a[0] == 190)
             .map(|a| a[5] as f64)
             .filter(|t| (1.0..120.0).contains(t))
+    }
+
+    /// SMART attribute 9 (needs admin, SATA only).
+    fn sata_hours(&self, number: u32) -> Option<u64> {
+        let data = self.ata(number, 0xB0, 0xD0, (0x4F, 0xC2))?;
+        data[2..362].chunks_exact(12).find(|a| a[0] == 9).map(|a| u32_at(a, 5) as u64)
     }
 
     fn sata_link(&self, number: u32) -> Option<String> {
@@ -184,6 +190,7 @@ struct Drive {
     link: String,
     temp: Option<f64>,
     wear: Option<u8>,
+    hours: Option<u64>,
     checked: Option<Instant>,
 }
 
@@ -237,6 +244,7 @@ fn health(drive: &mut Drive) {
     let nvme = (drive.media == "NVMe SSD").then(|| device.nvme_health()).flatten();
     drive.temp = nvme.map(|h| h.0).or_else(|| device.temperature()).or_else(|| device.sata_temperature(number));
     drive.wear = nvme.map(|h| h.1);
+    drive.hours = nvme.map(|h| h.2).or_else(|| (drive.media != "NVMe SSD").then(|| device.sata_hours(number)).flatten());
 }
 
 #[derive(Default)]
@@ -298,6 +306,7 @@ impl DiskSampler {
                 kind: if drive.media.is_empty() { fallback.into() } else { drive.media },
                 temp_c: drive.temp,
                 wear_pct: drive.wear,
+                power_on_hours: drive.hours,
                 link: drive.link,
             });
         }

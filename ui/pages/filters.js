@@ -56,6 +56,39 @@ window.pages.filters = async function render(root) {
     catch (e) { wk.error(e); }
   };
 
+  const button = (text, action) => {
+    const b = el('button', { textContent: text });
+    b.onclick = () => Promise.resolve(action(b)).catch(wk.error);
+    return b;
+  };
+  const values = () => ['brightness', 'contrast', 'saturation', 'gamma', 'hue', 'warmth'].map(k => f[k]);
+  const redraw = async () => { await apply(); render(root); };
+  const { game } = await invoke('get_session');
+  const flip = button('Switch A/B', async () => {
+    const slot = f.on_b ? f.slot_a : f.slot_b;
+    if (!slot) return;
+    [f.brightness, f.contrast, f.saturation, f.gamma, f.hue, f.warmth] = slot;
+    f.on_b = !f.on_b;
+    await redraw();
+  });
+  const names = [...new Set([...f.hide_games, ...Object.keys(f.games)])];
+  const games = wk.section('Games',
+    el('p', { textContent: t('Needs "Detect games automatically" on the Performance page.') }),
+    ...(game ? [el('p', { dir: 'ltr', textContent: game }),
+      button('Hide the filter in this game', async () => { f.hide_games = [...new Set([...f.hide_games, game])]; await redraw(); }),
+      button('Save these values for this game', async () => { f.games[game] = values(); await redraw(); })] : []),
+    ...names.map(name => el('p', {}, el('span', { dir: 'ltr', textContent: `${name} ` }),
+      el('span', { textContent: f.hide_games.includes(name) ? 'Hidden' : 'Own profile' }),
+      button('Remove', async () => { f.hide_games = f.hide_games.filter(n => n !== name); delete f.games[name]; await redraw(); }))));
+
+  const displays = await invoke('filters_displays');
+  const target = { name: f.monitor };
+  const confirm = el('div');
+  const monitor = wk.choose('Filter monitor', target, 'name', [['', 'All monitors'], ...displays.map(d => [d, d])], () => {
+    confirm.replaceChildren(button('Apply', async () => { f.monitor = target.name; await redraw(); }),
+      el('span', { textContent: target.name || t('All monitors') }));
+  });
+
   root.replaceChildren(el('h2', { textContent: 'Filters' }), preset,
     slider('Brightness', 'brightness', -0.5, 0.5, 0.01),
     slider('Contrast', 'contrast', 0.5, 1.5, 0.01),
@@ -66,7 +99,13 @@ window.pages.filters = async function render(root) {
     row,
     field('Show original', original, 'on', 'bool', () =>
       invoke('filters_original', { original: original.on }).catch(e => { warn.textContent = i18n.tError(e); })),
-    reset, warn);
+    reset, warn,
+    wk.choose('Colour-blind mode', f, 'colorblind', [['off', 'Off'], ['deuteranopia', 'Deuteranopia'], ['protanopia', 'Protanopia'], ['tritanopia', 'Tritanopia']], apply),
+    button('Save as A', async () => { f.slot_a = values(); f.on_b = false; await save(); }),
+    button('Save as B', async () => { f.slot_b = values(); f.on_b = true; await save(); }), flip,
+    monitor, confirm,
+    el('p', { textContent: 'One monitor gets brightness, contrast, gamma and warmth only. Saturation, hue and colour-blind modes work on all monitors.' }),
+    games);
   paint();
   if (!await invoke('filters_available')) warn.textContent = t('Filters are not available on this system.');
 };

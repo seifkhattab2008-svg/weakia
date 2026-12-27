@@ -204,6 +204,7 @@ impl GpuSampler {
                 .and_then(|p| self.nvapi.as_ref()?.voltage(p.bus));
             let mut read = |name: &str, v: Option<f64>, unit, source| track.read(&format!("gpu{i}.{name}"), v, unit, source);
             out.push(GpuSnapshot {
+                throttle_bits: d.and_then(|d| d.current_throttle_reasons().ok()).map(|r| r.bits()),
                 voltage: read("voltage", volts, "V", "NvAPI"),
                 index: i,
                 name: d.and_then(|d| d.name().ok()).unwrap_or_else(|| a.info.name.clone()),

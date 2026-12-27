@@ -31,9 +31,34 @@ fn send(m: [f32; 25]) -> Result<(), String> {
 }
 
 /// Colour matrix and display gamma are independent: one failing does not block the other.
+static GAME: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Called by the watcher. Reapplies only when a game with a rule starts or stops.
+pub fn set_game(game: &str) -> Result<(), String> {
+    let old = {
+        let mut held = GAME.lock().unwrap_or_else(|e| e.into_inner());
+        if *held == game { return Ok(()); }
+        std::mem::replace(&mut *held, game.to_string())
+    };
+    let f = crate::settings::load().filters;
+    let ruled = |g: &str| f.hide_games.iter().any(|x| x == g) || f.games.contains_key(g);
+    if ruled(game) || ruled(&old) { apply(&f) } else { Ok(()) }
+}
+
 pub fn apply(f: &FilterSettings) -> Result<(), String> {
-    let colour = colour_effect(f);
-    let curve = gamma::set(f.gamma);
+    let game = GAME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if f.hide_games.contains(&game) { reset(); return Ok(()); }
+    let mut f = f.clone();
+    if let Some(&[b, c, s, g, h, w]) = f.games.get(&game) {
+        (f.brightness, f.contrast, f.saturation, f.gamma, f.hue, f.warmth) = (b, c, s, g, h, w);
+    }
+    // Windows applies the colour matrix to the whole desktop, so one monitor gets the gamma ramp only.
+    if !f.monitor.is_empty() {
+        let _ = colour_effect(&FilterSettings::default());
+        return gamma::set(f.gamma, f.brightness, f.contrast, f.warmth, &f.monitor);
+    }
+    let colour = colour_effect(&f);
+    let curve = gamma::set(f.gamma, 0.0, 1.0, 0.0, "");
     match (colour, curve) {
         (Ok(()), other) | (other, Ok(())) => other,
         (Err(a), Err(b)) => Err(format!("{a}, {b}")),
@@ -65,8 +90,36 @@ fn colour_effect(f: &FilterSettings) -> Result<(), String> {
     }
     m[18] = 1.0;
     m[24] = 1.0;
+    correct(&mut m, &f.colorblind);
     send(m)
 }
+
+/// Daltonisation: the colour lost in the simulation is shifted into channels that are seen.
+fn correct(m: &mut [f32; 25], mode: &str) {
+    let sim: [[f32; 3]; 3] = match mode {
+        "protanopia" => [[0.567, 0.433, 0.0], [0.558, 0.442, 0.0], [0.0, 0.242, 0.758]],
+        "deuteranopia" => [[0.625, 0.375, 0.0], [0.7, 0.3, 0.0], [0.0, 0.3, 0.7]],
+        "tritanopia" => [[0.95, 0.05, 0.0], [0.0, 0.433, 0.567], [0.0, 0.475, 0.525]],
+        _ => return,
+    };
+    let shift: [[f32; 3]; 3] = if mode == "tritanopia" {
+        [[1.0, 0.0, 0.7], [0.0, 1.0, 0.7], [0.0, 0.0, 0.0]]
+    } else {
+        [[0.0, 0.0, 0.0], [0.7, 1.0, 0.0], [0.7, 0.0, 1.0]]
+    };
+    let id = |i: usize, j: usize| if i == j { 1.0f32 } else { 0.0 };
+    let c: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j|
+        id(i, j) + (0..3).map(|k| shift[i][k] * (id(k, j) - sim[k][j])).sum::<f32>()));
+    let old = *m;
+    for row in 0..5 {
+        for out in 0..3 {
+            m[row * 5 + out] = (0..3).map(|k| c[out][k] * old[row * 5 + k]).sum();
+        }
+    }
+}
+
+/// Device names of the attached displays.
+pub fn displays() -> Vec<String> { gamma::displays() }
 
 pub fn reset() {
     let mut m = [0.0; 25];
@@ -134,7 +187,7 @@ mod gamma {
         std::fs::write(path, serde_json::to_vec(saved)?)
     }
 
-    fn displays() -> Vec<String> {
+    pub fn displays() -> Vec<String> {
         let mut found = Vec::new();
         for index in 0.. {
             let mut info: DisplayDevice = unsafe { std::mem::zeroed() };
@@ -162,11 +215,13 @@ mod gamma {
     }
 
     /// The gamma curve laid over the original one, so monitor calibration is kept.
-    fn curve(original: &[u16], gamma: f32) -> Vec<u16> {
+    fn curve(original: &[u16], gamma: f32, brightness: f32, contrast: f32, warmth: f32) -> Vec<u16> {
         (0..768)
             .map(|n| {
                 let (channel, i) = (n / 256, n % 256);
-                let at = (i as f32 / 255.0).powf(1.0 / gamma) * 255.0;
+                let tint = [1.0 + 0.2 * warmth, 1.0, 1.0 - 0.2 * warmth][channel];
+                let v = ((i as f32 / 255.0).powf(1.0 / gamma) - 0.5) * contrast + 0.5 + brightness;
+                let at = (v * tint).clamp(0.0, 1.0) * 255.0;
                 let low = (at.floor() as usize).min(255);
                 let high = (low + 1).min(255);
                 let part = at - low as f32;
@@ -188,15 +243,19 @@ mod gamma {
         restore_locked();
     }
 
-    pub fn set(gamma: f32) -> Result<(), String> {
+    pub fn set(gamma: f32, brightness: f32, contrast: f32, warmth: f32, only: &str) -> Result<(), String> {
         let gamma = gamma.clamp(0.5, 2.0);
         let _guard = lock();
-        if (gamma - 1.0).abs() < 0.005 {
+        let neutral = (gamma - 1.0).abs() < 0.005 && brightness == 0.0 && contrast == 1.0 && warmth == 0.0;
+        // Another display may still carry an earlier ramp.
+        if !only.is_empty() { restore_locked(); }
+        if neutral {
             restore_locked();
             return Ok(());
         }
         let refused = || "Windows refused the gamma change. HDR or the graphics driver may be blocking it.".to_string();
-        let displays = displays();
+        let mut displays = displays();
+        if !only.is_empty() { displays.retain(|d| d == only); }
         let mut saved = load();
         saved.retain(|(_, ramp)| ramp.len() == 768);
         for display in &displays {
@@ -210,7 +269,7 @@ mod gamma {
         let mut done = 0;
         for display in &displays {
             if let Some((_, original)) = saved.iter().find(|(name, _)| name == display) {
-                if write_ramp(display, &curve(original, gamma)) { done += 1; }
+                if write_ramp(display, &curve(original, gamma, brightness, contrast, warmth)) { done += 1; }
             }
         }
         if done > 0 && done == displays.len() { Ok(()) } else { Err(refused()) }

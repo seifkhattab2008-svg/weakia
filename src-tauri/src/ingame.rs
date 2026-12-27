@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow, MB_ICONWARNING};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow, GetSystemMetrics, SM_CMONITORS, MB_ICONWARNING};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 
 const LABEL: &str = "ingame";
@@ -31,7 +31,11 @@ fn open(app: &AppHandle) -> Result<(), String> {
     PREVIOUS.store(previous.0 as isize, Ordering::Relaxed);
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(previous, MONITOR_DEFAULTTOPRIMARY), &mut info) };
-    let area = info.rcMonitor;
+    // A chosen monitor wins; -1 or an unplugged one keeps the game's monitor.
+    let area = match usize::try_from(crate::settings::load().overlay.panel_monitor) {
+        Ok(index) if index < unsafe { GetSystemMetrics(SM_CMONITORS) } as usize => crate::overlay::monitor_area(index).0,
+        _ => info.rcMonitor,
+    };
 
     // Created on demand and destroyed on close, so it costs nothing while hidden.
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("panel.html".into()))

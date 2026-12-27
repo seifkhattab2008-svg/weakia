@@ -2,7 +2,7 @@ pub mod commands;
 pub mod render;
 pub mod styles;
 
-use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::*;
@@ -14,6 +14,44 @@ use crate::sensors::Snapshot;
 use crate::settings::{OverlaySettings, Settings};
 
 static MOVED: AtomicBool = AtomicBool::new(false);
+/// Quick filter buttons in window pixels, and the one clicked (code + 1; 0 = none).
+static ZONES: Mutex<Vec<(f32, f32, f32, f32, u8)>> = Mutex::new(Vec::new());
+static CLICKED: AtomicU8 = AtomicU8::new(0);
+
+fn zone_at(x: i32, y: i32) -> Option<u8> {
+    let (x, y) = (x as f32, y as f32);
+    ZONES.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .find(|z| x >= z.0 && x < z.0 + z.2 && y >= z.1 && y < z.1 + z.3)
+        .map(|z| z.4)
+}
+
+/// The signed 16-bit x and y packed in a mouse message.
+fn point(lp: LPARAM) -> POINT {
+    POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 }
+}
+
+/// One step of brightness, contrast or gamma, applied like the Filters page does.
+fn step_filter(code: u8) -> Option<Settings> {
+    let d = if code % 2 == 1 { 0.05 } else { -0.05 };
+    // Rounded so repeated steps return exactly to the neutral value.
+    let step = |v: f32, lo: f32, hi: f32| (((v + d) * 100.0).round() / 100.0).clamp(lo, hi);
+    let stored = crate::settings::update(|s| {
+        let f = &mut s.filters;
+        match code / 2 {
+            0 => f.brightness = step(f.brightness, -0.5, 0.5),
+            1 => f.contrast = step(f.contrast, 0.5, 1.5),
+            _ => f.gamma = step(f.gamma, 0.5, 2.0),
+        }
+    }).ok()?;
+    let _ = crate::filters::apply(&stored.filters);
+    Some(stored)
+}
+
+/// Full rectangle of a monitor and its DPI scale.
+pub fn monitor_area(index: usize) -> (RECT, f64) {
+    let (info, dpi) = unsafe { monitor_info(index) };
+    (info.rcMonitor, dpi)
+}
 
 type Source = Arc<dyn Fn() -> Snapshot + Send + Sync>;
 
@@ -55,7 +93,17 @@ impl OverlayHandle {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        // Buttons take clicks; the rest of the bar still drags the window.
+        WM_NCHITTEST => {
+            let mut p = point(lp);
+            let _ = ScreenToClient(hwnd, &mut p);
+            LRESULT(if zone_at(p.x, p.y).is_some() { HTCLIENT } else { HTCAPTION } as isize)
+        }
+        WM_LBUTTONUP => {
+            let p = point(lp);
+            if let Some(code) = zone_at(p.x, p.y) { CLICKED.store(code + 1, Ordering::Relaxed); }
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => { MOVED.store(true, Ordering::Relaxed); LRESULT(0) }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
@@ -69,6 +117,11 @@ unsafe extern "system" fn collect(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARA
 
 /// Work area and DPI scale of the chosen monitor. Read on every draw, so display changes are picked up.
 unsafe fn monitor(index: usize) -> (RECT, f64) {
+    let (info, dpi) = monitor_info(index);
+    (info.rcWork, dpi)
+}
+
+unsafe fn monitor_info(index: usize) -> (MONITORINFO, f64) {
     let mut list: Vec<HMONITOR> = Vec::new();
     let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect), LPARAM(&mut list as *mut _ as isize));
     let m = list.get(index).or(list.first()).copied().unwrap_or_default();
@@ -76,7 +129,7 @@ unsafe fn monitor(index: usize) -> (RECT, f64) {
     let _ = GetMonitorInfoW(m, &mut info);
     let (mut x, mut y) = (96, 96);
     let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-    (info.rcWork, x as f64 / 96.0)
+    (info, x as f64 / 96.0)
 }
 
 fn place(o: &OverlaySettings, work: RECT, w: i32, h: i32) -> (i32, i32) {
@@ -126,7 +179,7 @@ fn compose(o: &mut OverlaySettings, snapshot: &Snapshot, work: RECT) -> render::
 /// Shows or hides the recording and microphone badges.
 unsafe fn indicators(windows: &[HWND; 2], s: &Settings, recording: bool) {
     let (work, dpi) = monitor(s.overlay.monitor as usize);
-    let show = [recording, recording && s.recording.mic];
+    let show = [recording && !s.overlay.hide_record_indicator, recording && s.recording.mic && !crate::capture::record::mic_muted()];
     let places = [&s.overlay.record_indicator, &s.overlay.mic_indicator];
     for (i, &hwnd) in windows.iter().enumerate() {
         if !show[i] || places[i] == "off" {
@@ -236,6 +289,14 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
                 }
                 dirty = true;
             }
+            let clicked = CLICKED.swap(0, Ordering::Relaxed);
+            if clicked > 0 {
+                if let Some(stored) = step_filter(clicked - 1) {
+                    s = stored;
+                    on_moved();
+                    dirty = true;
+                }
+            }
             if dirty {
                 let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
                 if s.overlay.locked { style |= WS_EX_TRANSPARENT.0 } else { style &= !WS_EX_TRANSPARENT.0 }
@@ -251,10 +312,16 @@ fn run(rx: Receiver<Msg>, source: Source, mut s: Settings, on_visible: impl Fn(b
             let render_due = dirty || last.elapsed() >= Duration::from_millis((s.overlay.interval_ms as u64).max(100));
             if render_due && (visible || alpha > 0) {
                 let (work, dpi) = monitor(s.overlay.monitor as usize);
-                let mut o = s.overlay.clone();
+                let mut o = s.overlay_runtime();
                 o.ui_scale *= dpi;
 
                 let cv = compose(&mut o, &source(), work);
+                {
+                    // Reuses the vector's capacity, so nothing is allocated per frame.
+                    let mut zones = ZONES.lock().unwrap_or_else(|e| e.into_inner());
+                    zones.clear();
+                    zones.extend_from_slice(&cv.zones);
+                }
                 let (w, h, px) = cv.rasterize();
                 let (x, y) = place(&o, work, w, h);
                 let next = Some((x, y, w, h, px));

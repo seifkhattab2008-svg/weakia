@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use crate::overlay::{self, OverlayHandle};
 
-const PAGES: [(&str, &str, &str); 12] = [
+const PAGES: [(&str, &str, &str); 17] = [
     ("01-device.png", "device", "en"), ("02-styles.png", "styles", "en"),
     ("03-items.png", "items", "en"), ("04-overlay.png", "overlay", "en"),
     ("05-recording.png", "recording", "en"), ("06-screenshots.png", "screenshots", "en"),
@@ -18,6 +18,9 @@ const PAGES: [(&str, &str, &str); 12] = [
     ("07-filters.png", "filters", "en"), ("08-general.png", "general", "en"),
     ("09-about.png", "about", "en"), ("10-about-ar.png", "device", "ar"),
     ("11-items-ar.png", "items", "ar"), ("12-overlay-ar.png", "overlay", "ar"),
+    ("13-performance.png", "performance", "en"), ("14-performance-ar.png", "performance", "ar"),
+    ("15-system.png", "system", "en"), ("16-system-ar.png", "system", "ar"),
+    ("17-library.png", "library", "en"),
 ];
 
 /// A capture mode requested on the command line, with its output folder.

@@ -118,13 +118,68 @@ window.pages.overlay = async root => {
     return el('label', { className: 'row' }, el('span', { textContent: label }), input);
   };
 
+  const micRow = capture('Mute microphone', 'mic_mute');
+  const clear = el('button', { textContent: 'Clear' });
+  clear.onclick = async e => {
+    e.preventDefault();
+    try {
+      await invoke('hotkeys_set', { hotkeys: { ...keys, mic_mute: '' } });
+      keys.mic_mute = micRow.querySelector('input').value = '';
+      warn.textContent = '';
+    } catch (err) { warn.textContent = i18n.tError(err); }
+  };
+  micRow.append(clear);
+
+  const sources = await invoke('capture_sources');
+  const toggle = (label, key) => field(label, o, key, 'bool', applyOverlay);
+  const note = text => el('p', { className: 'note', textContent: text });
+
+  // [metric, label, amber, red]. The defaults mirror tone() in styles.rs.
+  const floor = Math.max(s.alerts.fps_floor, 1);
+  const limitRows = [
+    ['fps', 'FPS', floor * 1.5, floor], ['frametime', 'Frame time (ms)', 1000 / (floor * 1.5), 1000 / floor],
+    ['cpu_temp', 'CPU temperature', s.alerts.cpu_temp_limit - 10, s.alerts.cpu_temp_limit],
+    ['gpu_temp', 'GPU temperature', s.alerts.gpu_temp_limit - 10, s.alerts.gpu_temp_limit],
+    ['cpu_usage', 'CPU usage', 80, 95], ['gpu_usage', 'GPU usage', 80, 95],
+    ['ram', 'RAM (%)', 80, 95], ['vram', 'VRAM (%)', 80, 95]
+  ].map(([id, label, amber, red]) => {
+    const inputs = [amber, red].map((fallback, n) => {
+      const input = el('input', { type: 'number', min: 0, value: Math.round((o.limits[id]?.[n] ?? fallback) * 10) / 10 });
+      input.onchange = () => {
+        o.limits[id] = inputs.map(x => Number(x.value));
+        applyOverlay();
+      };
+      return input;
+    });
+    return el('div', { className: 'row' }, el('span', { textContent: label }), el('div', {}, ...inputs));
+  });
+
+  const hint = el('div');
+  const showHint = async () => {
+    const found = await invoke('suggest_style');
+    if (!found || !root.isConnected) return hint.replaceChildren();
+    const name = styles.find(x => x.id === found.style)?.name || found.style;
+    const use = el('button', { type: 'button', textContent: 'Use it' });
+    const no = el('button', { type: 'button', textContent: 'Dismiss' });
+    use.onclick = () => { o.style = found.style; layout.refresh(); hint.replaceChildren(); applyOverlay(); };
+    no.onclick = () => { o.dismissed_hints.push(found.key); hint.replaceChildren(); applyOverlay(); };
+    hint.replaceChildren(el('div', { className: 'group' },
+      el('p', { textContent: t('Suggested style for {game}: {style}', { game: found.game, style: t(name) }) }), use, no));
+  };
+  const layout = stepper('Layout', styles.map(x => [x.id, x.name]), () => o.style, v => { o.style = v; });
+  const hints = field('Suggest a style for the game', o, 'style_hints', 'bool',
+    () => invoke('overlay_set_options', { options: o }).then(showHint).catch(wk.error));
+  const panelMonitor = wk.choose('Panel monitor', o, 'panel_monitor',
+    [[-1, 'Same as the game'], ...wk.monitorOptions(sources.monitors, o.panel_monitor).filter(([i]) => i >= 0)], applyOverlay);
+
   root.replaceChildren(el('div', { className: 'hud-page' },
     el('h2', { textContent: 'Heads up display' }),
     el('h3', { textContent: 'Statistics' }),
     overlayRow,
     slider('Horizontal position', () => o.pos_x, move('pos_x')),
     slider('Vertical position', () => o.pos_y, move('pos_y')),
-    stepper('Layout', styles.map(x => [x.id, x.name]), () => o.style, v => { o.style = v; }),
+    hint,
+    layout,
     slider('Background opacity', () => o.plate_opacity * 100, v => { o.plate_opacity = v / 100; }),
     stepper('Font size', sizes, () => o.font_size, v => { o.font_size = v; }),
     stepper('Font color', colors, () => o.text_color, v => { o.text_color = v; }),
@@ -145,11 +200,25 @@ window.pages.overlay = async root => {
     field('Update interval (ms)', o, 'interval_ms', [250, 500, 1000, 2000], save),
     gpu,
     field('Show CPU name', o, 'show_cpu_name', 'bool', applyOverlay),
+    wk.section('Value colours', toggle('Colour values by limits', 'color_values'),
+      note('First box: amber. Second box: red.'), ...limitRows),
+    wk.section('Metric icons', toggle('Show an icon before each value', 'metric_icons')),
+    wk.section('Recording indicator', toggle('Hide the recording indicator', 'hide_record_indicator')),
+    wk.section('Plate', toggle('Darker background (instead of blur)', 'dim_plate')),
+    wk.section('Bar width', field('Maximum width (px, 0 = no limit)', o, 'max_width', 'number', applyOverlay, { min: 0, step: 10 })),
+    wk.section('Style suggestion', hints),
+    wk.section('Game exit', toggle('Hide the overlay when the game closes', 'hide_on_game_exit'),
+      note('Needs a game session (automatic detection or started by hand).')),
+    wk.section('In-game panel', panelMonitor),
+    wk.section('Quick filters', toggle('Filter buttons in the bar', 'quick_filters'),
+      note('The buttons appear only while the position is unlocked.')),
     el('h3', { textContent: 'Hotkeys' }),
     capture('Toggle overlay', 'overlay'),
     capture('Open panel', 'panel'),
     capture('Record', 'record'),
     capture('Screenshot', 'screenshot'),
+    micRow,
     warn));
   preview();
+  showHint().catch(wk.error);
 };

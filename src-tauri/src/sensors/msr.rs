@@ -18,6 +18,8 @@ const THERM_STATUS: u64 = 0x19C;
 const THERM_PACKAGE: u64 = 0x1B1;
 const TEMPERATURE_TARGET: u64 = 0x1A2;
 const PERF_STATUS: u64 = 0x198;
+const RAPL_POWER_UNIT: u64 = 0x606;
+const PKG_POWER_LIMIT: u64 = 0x610;
 // AMD
 const NB_REPORTED_TEMP: u64 = 0xA4;
 const SMU_REPORTED_TEMP: u64 = 0xD820_0CA4;
@@ -172,6 +174,26 @@ impl Msr {
                 plausible(temp + self.tdie_offset)
             }
         }
+    }
+
+    /// (thermal, power limit) status of the package. Intel only.
+    pub fn throttle(&self) -> Option<(bool, bool)> {
+        if !matches!(self.cpu, Cpu::Intel { package: true }) {
+            return None;
+        }
+        let status = self.read(THERM_PACKAGE)?;
+        Some((status & 1 != 0, status & (1 << 10) != 0))
+    }
+
+    /// (PL1, PL2) in watts. Intel only, and absent if the module refuses the register.
+    pub fn power_limits(&self) -> Option<(f64, f64)> {
+        if !matches!(self.cpu, Cpu::Intel { .. }) {
+            return None;
+        }
+        let unit = 1.0 / (1u64 << (self.read(RAPL_POWER_UNIT)? & 0xF)) as f64;
+        let limits = self.read(PKG_POWER_LIMIT)?;
+        let watts = |shift: u32| ((limits >> shift) & 0x7FFF) as f64 * unit;
+        (watts(0) > 0.0 && watts(32) > 0.0).then(|| (watts(0), watts(32)))
     }
 
     /// Intel only; AMD has no equivalent register.

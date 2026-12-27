@@ -1,5 +1,17 @@
 pub mod commands;
+pub mod library;
+pub mod naming;
+pub mod sources;
+pub mod watermark;
 pub mod igpu;
 pub mod pages;
 pub mod record;
 pub mod shot;
+pub mod bitrate;
+pub mod camera;
+pub mod countdown;
+pub mod gallery;
+pub mod gamepad;
+pub mod macros;
+pub mod mkv;
+pub mod remux;

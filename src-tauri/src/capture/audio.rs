@@ -1,6 +1,8 @@
-//! System sound (WASAPI loopback) and microphone, mixed to 48 kHz 16-bit stereo.
+//! System sound (WASAPI loopback) and microphone as 48 kHz 16-bit stereo,
+//! mixed into one stream or kept apart.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::core::Result;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::MediaFoundation::*;
@@ -11,7 +13,13 @@ const CHANNELS: usize = 2;
 /// Audio is written this far behind the clock, so late packets still make it in.
 const DELAY: u64 = RATE as u64 / 10;
 
+/// Silences the microphone while the recording goes on.
+pub static MIC_MUTED: AtomicBool = AtomicBool::new(false);
+/// Loudest sample since last read, in percent: system sound, microphone.
+pub static PEAKS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
 struct Source {
+    loopback: bool,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     queue: VecDeque<i16>,
@@ -37,7 +45,7 @@ impl Source {
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 10_000_000, 0, &format, None)?;
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
-        Ok(Source { client, capture, queue: VecDeque::new() })
+        Ok(Source { loopback, client, capture, queue: VecDeque::new() })
     }
 
     unsafe fn drain(&mut self) -> Result<()> {
@@ -63,9 +71,15 @@ impl Source {
 
 pub struct Audio {
     sources: Vec<Source>,
-    written: u64,
-    mix: Vec<i32>,
-    stream: u32,
+    taken: u64,
+}
+
+/// Sound that is due: its position on the recording clock, in audio frames.
+pub struct Chunk {
+    pub start: u64,
+    /// The mix, or the system sound alone when the microphone is kept apart.
+    pub main: Vec<i16>,
+    pub mic: Option<Vec<i16>>,
 }
 
 unsafe fn audio_type(subtype: &windows::core::GUID, bytes_per_second: u32) -> Result<IMFMediaType> {
@@ -79,10 +93,35 @@ unsafe fn audio_type(subtype: &windows::core::GUID, bytes_per_second: u32) -> Re
     Ok(t)
 }
 
+/// Adds an AAC stream to a writer (before BeginWriting).
+pub unsafe fn add_stream(writer: &IMFSinkWriter) -> Result<u32> {
+    let stream = writer.AddStream(&audio_type(&MFAudioFormat_AAC, 24_000)?)?;
+    let input = audio_type(&MFAudioFormat_PCM, RATE * 4)?;
+    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+    writer.SetInputMediaType(stream, &input, None::<&IMFAttributes>)?;
+    Ok(stream)
+}
+
+/// Writes PCM that starts `start` audio frames into the file.
+pub unsafe fn put(writer: &IMFSinkWriter, stream: u32, start: u64, pcm: &[i16]) -> Result<()> {
+    if pcm.is_empty() { return Ok(()); }
+    let bytes = (pcm.len() * 2) as u32;
+    let buf = MFCreateMemoryBuffer(bytes)?;
+    let mut ptr = std::ptr::null_mut();
+    buf.Lock(&mut ptr, None, None)?;
+    std::ptr::copy_nonoverlapping(pcm.as_ptr(), ptr as *mut i16, pcm.len());
+    buf.Unlock()?;
+    buf.SetCurrentLength(bytes)?;
+    let sample = MFCreateSample()?;
+    sample.AddBuffer(&buf)?;
+    sample.SetSampleTime((start * 10_000_000 / RATE as u64) as i64)?;
+    sample.SetSampleDuration(((pcm.len() / CHANNELS) as u64 * 10_000_000 / RATE as u64) as i64)?;
+    writer.WriteSample(stream, &sample)
+}
+
 impl Audio {
-    /// Adds an AAC stream to the writer (before BeginWriting). The flag is true
-    /// if a wanted device could not be opened; recording continues without it.
-    pub unsafe fn open(writer: &IMFSinkWriter, system: bool, mic: bool) -> Result<(Option<Audio>, bool)> {
+    /// The flag is true if a wanted device could not be opened; recording continues without it.
+    pub unsafe fn open(system: bool, mic: bool) -> Result<(Option<Audio>, bool)> {
         if !system && !mic {
             return Ok((None, false));
         }
@@ -100,50 +139,45 @@ impl Audio {
         if sources.is_empty() {
             return Ok((None, failed));
         }
-        let stream = writer.AddStream(&audio_type(&MFAudioFormat_AAC, 24_000)?)?;
-        let input = audio_type(&MFAudioFormat_PCM, RATE * 4)?;
-        input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-        writer.SetInputMediaType(stream, &input, None::<&IMFAttributes>)?;
-        Ok((Some(Audio { sources, written: 0, mix: Vec::new(), stream }), failed))
+        Ok((Some(Audio { sources, taken: 0 }), failed))
     }
 
-    /// Writes everything due by `elapsed`. Silence fills gaps, because loopback
+    /// True when there is both system sound and a microphone to separate.
+    pub fn has_both(&self) -> bool { self.sources.len() == 2 }
+
+    /// Everything due by `elapsed`. Silence fills gaps, because loopback
     /// delivers nothing while nothing plays.
-    pub unsafe fn write(&mut self, writer: &IMFSinkWriter, elapsed: std::time::Duration) -> Result<()> {
+    pub unsafe fn pull(&mut self, elapsed: std::time::Duration, split: bool) -> Result<Option<Chunk>> {
         for s in &mut self.sources {
             s.drain()?;
         }
         let due = (elapsed.as_secs_f64() * RATE as f64) as u64;
-        let frames = due.saturating_sub(DELAY).saturating_sub(self.written);
+        let frames = due.saturating_sub(DELAY).saturating_sub(self.taken);
         if frames == 0 {
-            return Ok(());
+            return Ok(None);
         }
         let count = frames as usize * CHANNELS;
-        self.mix.clear();
-        self.mix.resize(count, 0);
+        let split = split && self.has_both();
+        let mut mix = vec![0i32; count];
+        let mut apart = split.then(|| vec![0i16; count]);
         for s in &mut self.sources {
             let take = count.min(s.queue.len());
-            for (out, sample) in self.mix.iter_mut().zip(s.queue.drain(..take)) {
-                *out += sample as i32;
+            let muted = !s.loopback && MIC_MUTED.load(Ordering::Relaxed);
+            let mut peak = 0u32;
+            for (i, sample) in s.queue.drain(..take).enumerate() {
+                if muted { continue; }
+                match apart.as_mut() {
+                    Some(mic) if !s.loopback => mic[i] = sample,
+                    _ => mix[i] += sample as i32,
+                }
+                peak = peak.max(sample.unsigned_abs() as u32);
             }
+            PEAKS[usize::from(!s.loopback)].fetch_max(peak * 100 / 32768, Ordering::Relaxed);
         }
-        let bytes = (count * 2) as u32;
-        let buf = MFCreateMemoryBuffer(bytes)?;
-        let mut ptr = std::ptr::null_mut();
-        buf.Lock(&mut ptr, None, None)?;
-        let out = std::slice::from_raw_parts_mut(ptr as *mut i16, count);
-        for (o, v) in out.iter_mut().zip(&self.mix) {
-            *o = (*v).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        }
-        buf.Unlock()?;
-        buf.SetCurrentLength(bytes)?;
-        let sample = MFCreateSample()?;
-        sample.AddBuffer(&buf)?;
-        sample.SetSampleTime((self.written * 10_000_000 / RATE as u64) as i64)?;
-        sample.SetSampleDuration((frames * 10_000_000 / RATE as u64) as i64)?;
-        writer.WriteSample(self.stream, &sample)?;
-        self.written += frames;
-        Ok(())
+        let start = self.taken;
+        self.taken += frames;
+        let main = mix.into_iter().map(|v| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16).collect();
+        Ok(Some(Chunk { start, main, mic: apart }))
     }
 }
 

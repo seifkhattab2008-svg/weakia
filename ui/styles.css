@@ -90,3 +90,23 @@ body.ingame { background: rgb(0 0 0 / 0.45); display: block; }
 #drawer header { display: flex; justify-content: space-between; align-items: center; }
 #drawer .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .folder-row { max-width: 560px; }
+
+/* Panel experience */
+:root[data-theme="light"] { --bg: #f7f5fb; --panel: #fff; --line: #ddd3ec; --text: #1d1430; --muted: #6a5c85; color-scheme: light; }
+:root[data-theme="accent"] { --bg: color-mix(in srgb, var(--accent) 12%, #0d0a14); --panel: color-mix(in srgb, var(--accent) 20%, #120e1c); --line: color-mix(in srgb, var(--accent) 38%, #171220); }
+.nav-group { margin: 12px 8px 2px; font-size: 11px; color: var(--muted); }
+#setting-search { width: 100%; }
+#search-results button { display: block; width: 100%; margin-top: 4px; text-align: start; }
+#search-results small { display: block; color: var(--muted); }
+.hint { display: block; margin: -2px 0 8px; color: var(--muted); }
+.found { outline: 2px solid var(--accent); }
+body.simple .advanced:not(.found), body.simple .advanced:not(.found) + .hint { display: none; }
+body.mini #sidebar { width: 56px; padding: 6px; }
+body.mini #sidebar :is(h1, #lang, #setting-search, #search-results, .nav-group, [role=tab] span:not(.icon)) { display: none; }
+body.mini main { padding: 10px; font-size: 12px; }
+body.kiosk #sidebar { display: none; }
+:root[data-theme="contrast"] { --bg: #000; --panel: #000; --line: #fff; --text: #fff; --muted: #fff; --accent: #ffd400; }
+:root[data-theme="contrast"] input[type=checkbox]:checked::before { background: #000; }
+:root[data-theme="contrast"] :is(button, select, input, textarea) { border-width: 2px; }
+:root[data-theme="contrast"] .row { border-bottom: 1px solid var(--line); }
+.row[data-changed]:hover::after { content: attr(data-changed); font-size: 11px; color: var(--muted); }

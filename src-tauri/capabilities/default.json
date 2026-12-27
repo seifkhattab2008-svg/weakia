@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "Main and in-game panel permissions",
-  "windows": ["panel", "ingame"],
+  "windows": ["panel", "ingame", "widget", "countdown"],
   "permissions": [
     "core:default",
     "core:event:default",

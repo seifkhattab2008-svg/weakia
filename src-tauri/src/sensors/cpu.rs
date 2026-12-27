@@ -185,6 +185,8 @@ impl CpuSampler {
             power: track.read("cpu.power", power, "W", "Energy Meter"),
             voltage: track.read("cpu.voltage", voltage, "V", "CPU (MSR)"),
             clock_mhz: track.read("cpu.clock", clock, "MHz", clock_source),
+            throttle: self.msr.as_ref().ok().and_then(Msr::throttle),
+            limits: self.msr.as_ref().ok().and_then(Msr::power_limits),
         }
     }
 }

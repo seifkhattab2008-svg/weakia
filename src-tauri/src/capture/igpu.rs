@@ -72,4 +72,30 @@ pub fn device(use_igpu: bool) -> Result<(ID3D11Device, String), String> {
     }
 }
 
+/// The hardware adapters, in DXGI order.
+fn adapters() -> Vec<(String, IDXGIAdapter1)> {
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return found };
+        let mut i = 0;
+        while let Ok(a) = factory.EnumAdapters1(i) {
+            if let Ok(d) = a.GetDesc1() {
+                if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+                    found.push((String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string(), a));
+                }
+            }
+            i += 1;
+        }
+    }
+    found
+}
+
+pub fn adapter_names() -> Vec<String> { adapters().into_iter().map(|a| a.0).collect() }
+
+pub fn adapter_device(index: u32) -> Result<(ID3D11Device, String), String> {
+    let (name, adapter) = adapters().into_iter().nth(index as usize)
+        .ok_or_else(|| "The chosen graphics card is not available.".to_string())?;
+    create(Some(&adapter)).map(|d| (d, name)).map_err(|e| e.to_string())
+}
+
 pub fn recheck() -> Result<String, IgpuError> { integrated().map(|(_, name)| name) }

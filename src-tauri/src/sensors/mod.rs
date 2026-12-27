@@ -1,6 +1,7 @@
 pub mod battery;
 pub mod cpu;
 pub mod disk;
+mod extra;
 pub mod fps;
 pub mod gpu;
 pub mod memory;
@@ -10,7 +11,7 @@ mod pdh;
 
 use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,21 +24,33 @@ pub struct Reading { pub value: Option<f64>, pub unit: &'static str, pub min: Op
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {
     pub ts_ms: u64,
+    /// Filled for the overlay only, while a session runs.
+    pub session_s: Option<u64>,
+    /// Filled for the overlay only, just after an alert fires.
+    pub alert: Option<&'static str>,
     pub fps: Reading, pub frametime: Reading,
     pub cpu: CpuSnapshot, pub gpus: Vec<GpuSnapshot>,
     pub ram_used_mb: Reading, pub ram_total_mb: f64,
     pub vram_used_mb: Reading, pub vram_total_mb: f64,
+    /// Further metrics by id, and the display text of those that are not plain numbers.
+    pub extra: BTreeMap<&'static str, Reading>,
+    pub texts: BTreeMap<&'static str, String>,
+    /// Largest programs by private memory (MB) and processor time (%).
+    pub top_ram: Vec<(String, f64)>,
+    pub top_cpu: Vec<(String, f64)>,
     pub disks: Vec<DiskInfo>, pub nets: Vec<NetInfo>, pub battery: BatteryInfo,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct CpuSnapshot { pub name: String, pub cores: u32, pub threads: u32, pub usage: Reading, pub per_core: Vec<f32>, pub temp: Reading, pub power: Reading, pub voltage: Reading, pub clock_mhz: Reading }
+pub struct CpuSnapshot { pub name: String, pub cores: u32, pub threads: u32, pub usage: Reading, pub per_core: Vec<f32>, pub temp: Reading, pub power: Reading, pub voltage: Reading, pub clock_mhz: Reading,
+    /// (thermal, power limit) flags, and (PL1, PL2) in watts. Intel only.
+    pub throttle: Option<(bool, bool)>, pub limits: Option<(f64, f64)> }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct GpuSnapshot { pub voltage: Reading, pub index: u32, pub name: String, pub vendor: String, pub usage: Reading, pub temp: Reading, pub power: Reading, pub clock_mhz: Reading, pub mem_clock_mhz: Reading, pub vram_used_mb: Reading, pub vram_total_mb: f64, pub fan_pct: Reading, pub driver: String }
+pub struct GpuSnapshot { pub voltage: Reading, pub index: u32, pub name: String, pub vendor: String, pub usage: Reading, pub temp: Reading, pub power: Reading, pub clock_mhz: Reading, pub mem_clock_mhz: Reading, pub vram_used_mb: Reading, pub vram_total_mb: f64, pub fan_pct: Reading, pub driver: String, pub throttle_bits: Option<u64> }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct DiskInfo { pub temp_c: Option<f64>, pub wear_pct: Option<u8>, pub link: String, pub mount: String, pub label: String, pub fs: String, pub total_gb: f64, pub free_gb: f64, pub model: String, pub kind: String }
+pub struct DiskInfo { pub power_on_hours: Option<u64>, pub temp_c: Option<f64>, pub wear_pct: Option<u8>, pub link: String, pub mount: String, pub label: String, pub fs: String, pub total_gb: f64, pub free_gb: f64, pub model: String, pub kind: String }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct NetInfo { pub name: String, pub kind: String, pub link_mbps: Option<f64>, pub ipv4: String, pub down_bps: f64, pub up_bps: f64 }
@@ -106,6 +119,8 @@ struct Shared {
     wake: Condvar,
     reset: AtomicBool,
     fps: Mutex<fps::FpsSampler>,
+    /// Who needs ETW: the overlay, the session engine.
+    wanted: [AtomicBool; 2],
 }
 
 #[derive(Clone)]
@@ -121,6 +136,7 @@ impl SensorHub {
             wake: Condvar::new(),
             reset: AtomicBool::new(false),
             fps: Default::default(),
+            wanted: Default::default(),
         });
         let s = shared.clone();
         std::thread::spawn(move || {
@@ -161,8 +177,21 @@ impl SensorHub {
 
     /// Runs the ETW session only while something shows FPS.
     pub fn set_fps_active(&self, on: bool) {
+        self.want_fps(0, on);
+    }
+
+    pub fn set_session_fps(&self, on: bool) {
+        self.want_fps(1, on);
+    }
+
+    fn want_fps(&self, who: usize, on: bool) {
         let mut fps = self.shared.fps.lock();
-        if on { fps.start() } else { fps.stop() }
+        self.shared.wanted[who].store(on, Ordering::SeqCst);
+        if self.shared.wanted.iter().any(|w| w.load(Ordering::SeqCst)) { fps.start() } else { fps.stop() }
+    }
+
+    pub fn frames_since(&self, pid: u32, after: u64, out: &mut Vec<u64>) {
+        self.shared.fps.lock().frames_since(pid, after, out);
     }
 
     pub fn set_interval(&self, ms: u64) {
@@ -188,6 +217,7 @@ struct Sampler {
     disks: disk::DiskSampler,
     net: net::NetSampler,
     battery: battery::BatterySampler,
+    extra: extra::ExtraSampler,
 }
 
 impl Sampler {
@@ -200,6 +230,7 @@ impl Sampler {
             disks: Default::default(),
             net: Default::default(),
             battery: Default::default(),
+            extra: extra::ExtraSampler::new(),
         }
     }
 
@@ -225,6 +256,7 @@ impl Sampler {
             snap.vram_used_mb = g.vram_used_mb;
             snap.vram_total_mb = g.vram_total_mb;
         }
+        self.extra.add(&mut snap, &mut self.track);
         let extras = Extras { arch: self.cpu.arch, base_mhz: self.cpu.base_mhz, memory, adapters: self.gpu.adapters(), net_totals };
         (snap, extras)
     }

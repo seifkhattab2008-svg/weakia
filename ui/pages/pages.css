@@ -8,3 +8,12 @@
 .metrics li { cursor: grab; }
 .warning { color: #fbbf24; }
 .warning-box { border: 1px solid #ef4444; border-radius: 8px; padding: 12px; color: #ef4444; }
+.group { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 12px 0; }
+.group summary { cursor: pointer; font-weight: 600; }
+.gallery .card p { margin: 6px 0; overflow-wrap: anywhere; }
+.gallery .card img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
+
+.metric-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 6px 0; }
+.metric-row label { display: flex; gap: 8px; align-items: center; }
+.metric-row input[type=text] { width: 140px; }
+.note { margin: 0 0 8px; opacity: .65; font-size: .85em; }

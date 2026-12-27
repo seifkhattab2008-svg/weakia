@@ -31,6 +31,8 @@ enum Op {
 /// Rectangles are drawn by GDI+.
 pub struct Canvas {
     ops: Vec<Op>,
+    /// Clickable areas (x, y, w, h, code) of the quick filter controls.
+    pub zones: Vec<(f32, f32, f32, f32, u8)>,
 
     w: f32,
     h: f32,
@@ -51,7 +53,7 @@ impl Canvas {
 
         }
         let dc = unsafe { CreateCompatibleDC(HDC::default()) };
-        Self { ops: Vec::new(), w: 0.0, h: 0.0, face, bold, crisp, dc, fonts: Default::default() }
+        Self { ops: Vec::new(), zones: Vec::new(), w: 0.0, h: 0.0, face, bold, crisp, dc, fonts: Default::default() }
     }
 
     fn pixel_size(size: f32) -> i32 {
@@ -158,6 +160,7 @@ impl Canvas {
                 Op::Rect { x, .. } | Op::Text { x, .. } => *x += dx,
             }
         }
+        for zone in &mut self.zones { zone.0 += dx; }
         self.w += dx * 2.0;
     }
 

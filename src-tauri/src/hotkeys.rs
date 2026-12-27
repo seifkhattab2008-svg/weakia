@@ -6,9 +6,9 @@ use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_H
 use crate::settings::Hotkeys;
 
 #[derive(Clone, Copy)]
-pub enum Action { Overlay, Panel, Record, Screenshot }
+pub enum Action { Overlay, Panel, Record, Screenshot, MicMute, SaveReplay }
 
-const ACTIONS: [Action; 4] = [Action::Overlay, Action::Panel, Action::Record, Action::Screenshot];
+const ACTIONS: [Action; 6] = [Action::Overlay, Action::Panel, Action::Record, Action::Screenshot, Action::MicMute, Action::SaveReplay];
 
 /// Ids used to test new combinations while the current ones stay registered.
 const TRIAL_ID: i32 = 100;
@@ -16,17 +16,17 @@ const TRIAL_ID: i32 = 100;
 type Binding = Option<(HOT_KEY_MODIFIERS, u32)>;
 
 /// On failure: the messages, and the set that is still in force, if there was one.
-type Reply = Result<(), (Vec<String>, Option<[String; 4]>)>;
-type Job = ([String; 4], mpsc::Sender<Reply>);
+type Reply = Result<(), (Vec<String>, Option<[String; 6]>)>;
+type Job = ([String; 6], mpsc::Sender<Reply>);
 static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 
 /// Owned by the hotkey thread.
 #[derive(Default)]
 struct Registry {
     /// The last accepted set of combinations.
-    requested: Option<[String; 4]>,
+    requested: Option<[String; 6]>,
     /// What Windows currently has registered for each action.
-    held: [Binding; 4],
+    held: [Binding; 6],
 }
 
 pub fn init(on_hotkey: impl Fn(Action) + Send + 'static) {
@@ -62,12 +62,12 @@ pub fn register(h: &Hotkeys) -> Result<(), Vec<String>> {
 pub fn change(h: &Hotkeys) -> Result<(), (Vec<String>, Option<Hotkeys>)> {
     let tx = TX.get().ok_or_else(|| (vec!["Hotkeys are not initialised.".to_string()], None))?;
     let (reply, result) = mpsc::channel();
-    let combos = [h.overlay.clone(), h.panel.clone(), h.record.clone(), h.screenshot.clone()];
+    let combos = [h.overlay.clone(), h.panel.clone(), h.record.clone(), h.screenshot.clone(), h.mic_mute.clone(), h.save_replay.clone()];
     tx.send((combos, reply)).map_err(|e| (vec![e.to_string()], None))?;
     let answer = result.recv().map_err(|e| (vec![e.to_string()], None))?;
 
     answer.map_err(|(errors, previous)| {
-        let previous = previous.map(|[overlay, panel, record, screenshot]| Hotkeys { overlay, panel, record, screenshot });
+        let previous = previous.map(|[overlay, panel, record, screenshot, mic_mute, save_replay]| Hotkeys { overlay, panel, record, screenshot, mic_mute, save_replay });
         (errors, previous)
     })
 }
@@ -90,8 +90,8 @@ fn unsupported(combo: &str) -> String {
 }
 
 impl Registry {
-    fn bind(&mut self, combos: &[String; 4]) -> Reply {
-        let parsed: [Binding; 4] = std::array::from_fn(|i| parse(&combos[i]));
+    fn bind(&mut self, combos: &[String; 6]) -> Reply {
+        let parsed: [Binding; 6] = std::array::from_fn(|i| parse(&combos[i]));
         let mut errors = Vec::new();
 
         // The first set is the one loaded at start-up. There is nothing to fall
@@ -113,14 +113,14 @@ impl Registry {
         // A change must succeed for every new combination and every working one.
         // An unchanged combination that was already unavailable does not block it,
         // otherwise two such conflicts could never be fixed one at a time.
-        let required: [bool; 4] = std::array::from_fn(|i| {
+        let required: [bool; 6] = std::array::from_fn(|i| {
             !combos[i].is_empty() && (combos[i] != previous[i] || self.held[i].is_some())
         });
 
 
         // Validate while the current set is still registered.
         let mut trials = Vec::new();
-        for i in 0..4 {
+        for i in 0..6 {
             if !required[i] { continue; }
             let Some(binding) = parsed[i] else {
                 errors.push(unsupported(&combos[i]));
@@ -143,11 +143,11 @@ impl Registry {
 
         // Switch over, required combinations first.
         let old = self.held;
-        for id in 0..4 {
+        for id in 0..6 {
             remove(id);
         }
-        self.held = [None; 4];
-        let mut order = [0usize, 1, 2, 3];
+        self.held = [None; 6];
+        let mut order = [0usize, 1, 2, 3, 4, 5];
         order.sort_by_key(|&i| !required[i]);
         for i in order {
 
@@ -164,18 +164,18 @@ impl Registry {
         }
 
         // Another program took a combination in the meantime: put the old set back.
-        for id in 0..4 {
+        for id in 0..6 {
             remove(id);
         }
 
-        for i in 0..4 {
+        for i in 0..6 {
             self.held[i] = old[i].filter(|&binding| add(i as i32, binding));
         }
         Err((errors, Some(previous)))
     }
 }
 
-fn parse(combo: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+pub(crate) fn parse(combo: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let mut mods = MOD_NOREPEAT;
     let mut key = None;
     for part in combo.split('+') {
