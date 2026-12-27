@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod admin;
+mod alerts;
 mod capture;
 mod commands;
 mod filters;
@@ -9,6 +10,7 @@ mod ingame;
 mod overlay;
 mod pawnio;
 mod sensors;
+mod session;
 mod settings;
 
 use std::{sync::Arc, time::Duration};
@@ -110,6 +112,9 @@ fn main() {
                 move || { let _ = handle.emit("weakia://settings", ()); },
             ));
             app.manage(hub.clone());
+            let session = session::start(hub.clone());
+            app.manage(alerts::start(app.handle().clone(), hub.clone(), session.clone()));
+            app.manage(session);
 
             let [open_text, toggle_text, quit_text] = tray_labels(&s.general.language);
             let open = MenuItem::with_id(app, "open", open_text, true, None::<&str>)?;

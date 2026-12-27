@@ -106,6 +106,8 @@ struct Shared {
     wake: Condvar,
     reset: AtomicBool,
     fps: Mutex<fps::FpsSampler>,
+    /// Who needs ETW: the overlay, the session engine.
+    wanted: [AtomicBool; 2],
 }
 
 #[derive(Clone)]
@@ -121,6 +123,7 @@ impl SensorHub {
             wake: Condvar::new(),
             reset: AtomicBool::new(false),
             fps: Default::default(),
+            wanted: Default::default(),
         });
         let s = shared.clone();
         std::thread::spawn(move || {
@@ -161,8 +164,21 @@ impl SensorHub {
 
     /// Runs the ETW session only while something shows FPS.
     pub fn set_fps_active(&self, on: bool) {
+        self.want_fps(0, on);
+    }
+
+    pub fn set_session_fps(&self, on: bool) {
+        self.want_fps(1, on);
+    }
+
+    fn want_fps(&self, who: usize, on: bool) {
         let mut fps = self.shared.fps.lock();
-        if on { fps.start() } else { fps.stop() }
+        self.shared.wanted[who].store(on, Ordering::SeqCst);
+        if self.shared.wanted.iter().any(|w| w.load(Ordering::SeqCst)) { fps.start() } else { fps.stop() }
+    }
+
+    pub fn frames_since(&self, pid: u32, after: u64, out: &mut Vec<u64>) {
+        self.shared.fps.lock().frames_since(pid, after, out);
     }
 
     pub fn set_interval(&self, ms: u64) {

@@ -47,9 +47,9 @@ jobs:
             $null = $p.Handle
             if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Capture timed out' }
             $count = @(Get-ChildItem $dir -Filter *.png).Count
-            Write-Host "Exit code $($p.ExitCode), $count of 12 PNGs"
+            Write-Host "Exit code $($p.ExitCode), $count of 14 PNGs"
 
-            if ($p.ExitCode -ne 0 -or $count -ne 12) { throw "exit $($p.ExitCode), $count of 12 PNGs" }
+            if ($p.ExitCode -ne 0 -or $count -ne 14) { throw "exit $($p.ExitCode), $count of 14 PNGs" }
           } catch {
             Write-Host "::warning::Page capture failed: $_"
             throw

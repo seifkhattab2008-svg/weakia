@@ -59,7 +59,27 @@ section!(GeneralSettings {
     always_admin: bool = false, close_to_tray: bool = true, hotkeys: Hotkeys = Hotkeys::default(),
 });
 
+section!(SessionSettings {
+    auto_detect: bool = false, window_s: u32 = 60,
+});
+
+section!(PerformanceUiSettings {
+    session_open: bool = true, frames_open: bool = true, reports_open: bool = false, alerts_open: bool = true,
+});
+
+section!(AlertSettings {
+    cooldown_s: u64 = 60,
+    cpu_temp_on: bool = false, cpu_temp_limit: f64 = 90.0,
+    gpu_temp_on: bool = false, gpu_temp_limit: f64 = 85.0,
+    disk_temp_on: bool = false, disk_temp_limit: f64 = 65.0,
+    fps_on: bool = false, fps_floor: f64 = 30.0, fps_seconds: u64 = 5,
+    ping_on: bool = false, ping_limit: f64 = 100.0,
+});
+
 section!(Settings {
+    alerts: AlertSettings = Default::default(),
+    performance_ui: PerformanceUiSettings = Default::default(),
+    session: SessionSettings = Default::default(),
     overlay: OverlaySettings = Default::default(), recording: RecordingSettings = Default::default(),
     screenshots: ShotSettings = Default::default(), filters: FilterSettings = Default::default(),
     general: GeneralSettings = Default::default(),
