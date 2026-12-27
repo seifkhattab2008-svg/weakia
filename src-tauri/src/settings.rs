@@ -59,7 +59,17 @@ section!(GeneralSettings {
     always_admin: bool = false, close_to_tray: bool = true, hotkeys: Hotkeys = Hotkeys::default(),
 });
 
+section!(SessionSettings {
+    auto_detect: bool = false, window_s: u32 = 60,
+});
+
+section!(PerformanceUiSettings {
+    session_open: bool = true, frames_open: bool = true, reports_open: bool = false,
+});
+
 section!(Settings {
+    performance_ui: PerformanceUiSettings = Default::default(),
+    session: SessionSettings = Default::default(),
     overlay: OverlaySettings = Default::default(), recording: RecordingSettings = Default::default(),
     screenshots: ShotSettings = Default::default(), filters: FilterSettings = Default::default(),
     general: GeneralSettings = Default::default(),

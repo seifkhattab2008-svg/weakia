@@ -9,6 +9,7 @@ mod ingame;
 mod overlay;
 mod pawnio;
 mod sensors;
+mod session;
 mod settings;
 
 use std::{sync::Arc, time::Duration};
@@ -110,6 +111,7 @@ fn main() {
                 move || { let _ = handle.emit("weakia://settings", ()); },
             ));
             app.manage(hub.clone());
+            app.manage(session::start(hub.clone()));
 
             let [open_text, toggle_text, quit_text] = tray_labels(&s.general.language);
             let open = MenuItem::with_id(app, "open", open_text, true, None::<&str>)?;

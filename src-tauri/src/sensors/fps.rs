@@ -175,6 +175,16 @@ impl FpsSampler {
         self.fps_for(self.target)
     }
 
+    /// Appends `pid`'s present times newer than `after`, from its swap chain with the most frames.
+    pub fn frames_since(&self, pid: u32, after: u64, out: &mut Vec<u64>) {
+        let Some(Ok(map)) = self.session.as_ref().map(|s| s.presents.lock()) else { return };
+        let Some(chains) = map.get(&pid) else { return };
+        let runtime = chains.keys().any(|k| !k.0);
+        if let Some((_, times)) = chains.iter().filter(|(k, _)| k.0 != runtime).max_by_key(|(_, t)| t.len()) {
+            out.extend(times.iter().copied().filter(|&t| t > after));
+        }
+    }
+
     /// Why there is no value.
     pub fn status(&self) -> &'static str {
         match self.session {

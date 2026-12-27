@@ -215,6 +215,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     use capture::commands as rec;
     use overlay::commands as hud;
     builder.invoke_handler(tauri::generate_handler![
+        crate::session::get_session, crate::session::session_start, crate::session::session_stop,
         get_snapshot, get_device_info, get_settings, set_settings, reset_page, reset_all, undo_page,
         screenshot_take, screenshot_last, filters_apply, filters_reset, filters_original, filters_available,
         hotkeys_set, admin_status, admin_relaunch, app_quit, panel_show, panel_hide, open_folder, copy_to_clipboard,
